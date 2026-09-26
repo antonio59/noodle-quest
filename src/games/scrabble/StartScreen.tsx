@@ -72,6 +72,10 @@ function HowToPlay() {
       <span className="text-xs font-bold text-text-muted uppercase tracking-wide">How to play</span>
       <div className="flex flex-col gap-1.5 text-xs text-text-muted">
         <div className="flex items-start gap-2">
+          <span className="text-base leading-none mt-0.5">👆</span>
+          <span><span className="text-text font-semibold">Drag tiles</span> onto the board, or tap a tile then a square</span>
+        </div>
+        <div className="flex items-start gap-2">
           <span className="text-amber-400 font-bold text-base leading-none mt-0.5">★</span>
           <span>First word must cross the <span className="text-text font-semibold">center star</span></span>
         </div>
