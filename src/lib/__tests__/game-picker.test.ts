@@ -30,6 +30,10 @@ describe('player span', () => {
     expect(playerSpan(byId['tic-tac-toe'])).toEqual({ min: 2, max: 2 });
     expect(playerSpan(byId['snakes-ladders'])).toEqual({ min: 2, max: 4 });
     expect(playerSpan(byId.bingo)).toEqual({ min: 2, max: 8 });
+    expect(byId.uno.passAndPlay).toEqual({ min: 2, max: 4 });
+    expect(byId.uno.maxPlayers).toBe(2);
+    expect(playerSpan(byId.uno)).toEqual({ min: 2, max: 4 });
+    expect(matchesPicker(byId.uno, { ...none, players: '3-4' })).toBe(true);
   });
 });
 

@@ -15,6 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   empty list names the chip to loosen. No birthdates, and no record of
   which chip was used.
 
+## [1.3.2] - 2026-11-27
+
+### Added
+- Pass & play UNO for 3 or 4 people at one table. Skip, Reverse, and Draw
+  cards follow the seats around the table, and the pass-the-device curtain
+  still hides the next hand
+
+### Changed
+- Local UNO pass & play now seats 2–4. Online UNO is still two players
+
 ## [1.3.1] - 2026-10-27
 
 ### Security
