@@ -1,10 +1,16 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { useAudio, type AudioContextValue } from '@/contexts/AudioContext';
 import { getAllGames } from '@/lib/game-registry';
+import {
+  AGE_CHIPS, PLAYER_CHIPS, TIME_CHIPS,
+  hasPickerFilters, loosenChipMessage, matchesPicker, parsePickerParams,
+  playerChipOn, toggleAge, togglePlayers, toggleTime, writePickerParams,
+  type PickerFilters,
+} from '@/lib/game-picker';
 import { GAME_CATEGORIES, type GameCategory } from '@/types';
 import { Heart, Search, Play, Pause, Wind, Star, Sparkles, Volume2, VolumeX, Moon, Smartphone, Globe, Puzzle as PuzzleIcon, X } from 'lucide-react';
 import { RequestGameModal } from '@/components/RequestGameModal';
@@ -73,6 +79,70 @@ function CardMeta({ starsEarned, bonusMultiplier, size = 'sm' }: { starsEarned: 
   );
 }
 
+function FilterChip({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors ${
+        active ? 'bg-accent text-bg' : 'bg-card text-text-muted hover:text-text'
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function PickerChips({ filters, onChange, className }: { filters: PickerFilters; onChange: (next: PickerFilters) => void; className?: string }) {
+  return (
+    <div className={className ?? 'px-4 pb-2 space-y-2'}>
+      <div className="flex items-center gap-2" role="group" aria-label="Age">
+        <span className="text-[10px] font-bold text-text-muted w-12 flex-shrink-0">Age</span>
+        <div className="flex gap-2 overflow-x-auto scrollbar-none">
+          {AGE_CHIPS.map(chip => (
+            <FilterChip
+              key={chip.id}
+              active={filters.age === chip.id}
+              onClick={() => onChange({ ...filters, age: toggleAge(filters.age, chip.id) })}
+            >
+              {chip.label}
+            </FilterChip>
+          ))}
+        </div>
+      </div>
+      <div className="flex items-center gap-2" role="group" aria-label="Players">
+        <span className="text-[10px] font-bold text-text-muted w-12 flex-shrink-0">Players</span>
+        <div className="flex gap-2 overflow-x-auto scrollbar-none">
+          {PLAYER_CHIPS.map(chip => (
+            <FilterChip
+              key={chip.id}
+              active={playerChipOn(filters.players, chip.id)}
+              onClick={() => onChange({ ...filters, players: togglePlayers(filters.players, chip.id) })}
+            >
+              {chip.label}
+            </FilterChip>
+          ))}
+        </div>
+      </div>
+      <div className="flex items-center gap-2" role="group" aria-label="Time">
+        <span className="text-[10px] font-bold text-text-muted w-12 flex-shrink-0">Time</span>
+        <div className="flex gap-2 overflow-x-auto scrollbar-none">
+          {TIME_CHIPS.map(chip => (
+            <FilterChip
+              key={chip.id}
+              active={filters.time === chip.id}
+              onClick={() => onChange({ ...filters, time: toggleTime(filters.time, chip.id) })}
+            >
+              {chip.label}
+            </FilterChip>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 const TABS = [
   {
     id: 'brain',
@@ -103,16 +173,16 @@ const TABS = [
 export function GameHub() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialTab = searchParams.get('tab') || 'brain';
-  const [tab, setTab] = useState(initialTab);
+  const tabParam = searchParams.get('tab');
+  const tab = TABS.some(t => t.id === tabParam) ? tabParam! : 'brain';
+  const filters = parsePickerParams(searchParams);
+  const setFilters = (nextFilters: PickerFilters) => {
+    const next = new URLSearchParams(searchParams);
+    writePickerParams(next, nextFilters);
+    setSearchParams(next, { replace: true });
+  };
   const audio = useAudio();
   const { player } = useAuth();
-
-  // Keep local tab synced when the URL query changes (e.g. clicking now-playing pill or back/forward).
-  useEffect(() => {
-    const paramTab = searchParams.get('tab') || 'brain';
-    setTab(paramTab);
-  }, [searchParams]);
 
   const playerStats = useQuery(
     api.games.getPlayerStats,
@@ -158,28 +228,31 @@ export function GameHub() {
   const filteredGames = brainGames.filter(g => {
     if (category !== 'all' && g.category !== category) return false;
     if (search && !g.name.toLowerCase().includes(search.toLowerCase())) return false;
-    return true;
+    return matchesPicker(g, filters);
   });
 
   const favGames = allGames.filter(g => favorites.has(g.id));
-  // Search matches from OTHER tabs (board, breathe) — surfaced under the
-  // main results so any of the games is findable from the search box.
+  // Search matches from other tabs (board, breathe) so any game is findable
+  // from the search box. Picker chips apply there too.
   const crossTabMatches = search
     ? allGames.filter(g =>
         (g.category === 'board' || g.category === 'breathe') &&
-        g.name.toLowerCase().includes(search.toLowerCase()))
+        g.name.toLowerCase().includes(search.toLowerCase()) &&
+        matchesPicker(g, filters))
     : [];
 
   const boardQuery = boardSearch.trim().toLowerCase();
   const boardGames = allGames
-    .filter(g => g.category === 'board')
+    .filter(g => g.category === 'board' && matchesPicker(g, filters))
     .filter(g => !boardQuery || g.name.toLowerCase().includes(boardQuery) || g.description.toLowerCase().includes(boardQuery))
     .slice()
     .sort((a, b) => a.name.localeCompare(b.name));
 
   const handleTabChange = (newTab: string) => {
-    setTab(newTab);
-    setSearchParams(newTab === 'brain' ? {} : { tab: newTab });
+    const next = new URLSearchParams(searchParams);
+    if (newTab === 'brain') next.delete('tab');
+    else next.set('tab', newTab);
+    setSearchParams(next);
   };
 
   const navigateToGame = (gameId: string, stage: number = 1, fromTabOverride?: string) => {
@@ -250,7 +323,7 @@ export function GameHub() {
             </div>
           </div>
 
-          {favGames.length > 0 && !search && (
+          {favGames.length > 0 && !search && !hasPickerFilters(filters) && (
             <div className="p-4 pb-0">
               <h3 className="text-sm font-bold text-text-dim mb-3 flex items-center gap-1.5">
                 <Heart size={14} className="text-danger" fill="currentColor" /> Favorites
@@ -293,6 +366,8 @@ export function GameHub() {
               ))}
             </div>
           </div>
+
+          <PickerChips filters={filters} onChange={setFilters} />
 
           <div className="p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
             {filteredGames.map(g => {
@@ -375,8 +450,14 @@ export function GameHub() {
             </div>
           )}
 
-          {search && filteredGames.length === 0 && crossTabMatches.length === 0 && (
-            <p className="text-center text-text-muted text-sm py-8">No games match "{search}"</p>
+          {filteredGames.length === 0 && crossTabMatches.length === 0 && (search || hasPickerFilters(filters) || category !== 'all') && (
+            <p className="text-center text-text-muted text-sm py-8 px-4">
+              {loosenChipMessage(
+                filters,
+                category !== 'all' ? [CATEGORY_STYLES[category]?.label ?? category] : [],
+                search || undefined,
+              ) ?? `No games match "${search}"`}
+            </p>
           )}
 
           {/* Request a Game card */}
@@ -402,6 +483,7 @@ export function GameHub() {
 
       {tab === 'board' && (
         <div className="flex-1 overflow-y-auto">
+          <PickerChips filters={filters} onChange={setFilters} className="px-4 pt-4 space-y-2" />
           <button
             type="button"
             onClick={() => navigate('/puzzles')}
@@ -523,19 +605,27 @@ export function GameHub() {
                   </div>
                 );
               })}
-            {boardGames.length === 0 && (
+            {boardGames.length === 0 && boardSearch && (
               <div className="col-span-2 md:col-span-3 lg:col-span-4 text-center text-text-muted text-sm py-10">
-                {boardSearch ? `No board games match "${boardSearch}"` : 'Board games loading...'}
+                No board games match &ldquo;{boardSearch}&rdquo;
               </div>
             )}
           </div>
+          {!boardSearch &&
+            allGames.some(g => g.category === 'board') &&
+            allGames.filter(g => g.category === 'board' && matchesPicker(g, filters)).length === 0 && (
+            <p className="text-center text-text-muted text-sm py-8 px-4">
+              {loosenChipMessage(filters)}
+            </p>
+          )}
         </div>
       )}
 
       {tab === 'breathe' && (
         <div className="flex-1 overflow-y-auto">
+          <PickerChips filters={filters} onChange={setFilters} className="px-4 pt-4 space-y-2" />
           <div className="p-4 space-y-3">
-            {allGames.filter(g => g.category === 'breathe').map(g => {
+            {allGames.filter(g => g.category === 'breathe' && matchesPicker(g, filters)).map(g => {
               const th = BREATHE_THEMES[g.id] ?? BREATHE_THEMES['box-breathing'];
               return (
                 <button
@@ -593,6 +683,12 @@ export function GameHub() {
               );
             })}
           </div>
+          {allGames.some(g => g.category === 'breathe') &&
+            allGames.filter(g => g.category === 'breathe' && matchesPicker(g, filters)).length === 0 && (
+            <p className="text-center text-text-muted text-sm py-8 px-4">
+              {loosenChipMessage(filters)}
+            </p>
+          )}
         </div>
       )}
 

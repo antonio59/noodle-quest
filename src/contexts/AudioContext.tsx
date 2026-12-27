@@ -3,7 +3,20 @@ import { useAudioEngine } from '@/hooks/useAudioEngine';
 
 export type AudioContextValue = ReturnType<typeof useAudioEngine>;
 
-const AudioCtx = createContext<AudioContextValue | null>(null);
+const NOOP_AUDIO: AudioContextValue = {
+  isPlaying: false,
+  currentTrack: null,
+  play: async () => {},
+  stop: () => {},
+  toggle: async () => {},
+  volume: 0.8,
+  setVolume: () => {},
+  sleepSetting: null,
+  sleepDeadline: null,
+  setSleepMinutes: () => {},
+};
+
+const AudioCtx = createContext<AudioContextValue>(NOOP_AUDIO);
 
 export function AudioProvider({ children }: { children: ReactNode }) {
   const audio = useAudioEngine();
@@ -11,7 +24,5 @@ export function AudioProvider({ children }: { children: ReactNode }) {
 }
 
 export function useAudio(): AudioContextValue {
-  const ctx = useContext(AudioCtx);
-  if (!ctx) throw new Error('useAudio must be used within AudioProvider');
-  return ctx;
+  return useContext(AudioCtx);
 }

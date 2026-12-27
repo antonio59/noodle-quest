@@ -21,9 +21,11 @@ Board games play against an AI with real search (minimax + alpha-beta) and stage
 
 Every game has an illustrated tile (flat SVG, tinted by category) generated from `scripts/game-art` with `pnpm art:build`.
 
+The games hub filters that catalog with chips: age (Everyone, 4+, 7+, 10+), players (1, 2, 3–4), and time (under 5 minutes, under 15). Age and time are editorial tags on each game, not birthdates. Player count is taken from the seats a game already declares (pass-and-play or online). Home's **Play together** card opens the board tab with games for 2 or more. If a combination matches nothing, the hub names the chip to loosen. The app does not record which chip was used.
+
 ### Pass & Play
 
-Nine board games — Checkers, Chess, Connect Four, Ludo, Scrabble, Score Four, Snakes & Ladders, Tic-Tac-Toe and UNO — can be played by 2–4 people sharing one device. Pick seats from the family (or add a guest), take turns, and keep a running tally across rematches (first move rotates each rematch). Card and tile games cover the screen between turns ("Pass to Mia") so nobody sees anyone else's hand. Results are opt-in posts to the family feed; nothing counts toward stars or rankings.
+Nine board games — Checkers, Chess, Connect Four, Ludo, Scrabble, Score Four, Snakes & Ladders, Tic-Tac-Toe and UNO — can be played by 2–4 people sharing one device. Local UNO seats 2–4 at one table. Online UNO is still two players. Pick seats from the family (or add a guest), take turns, and keep a running tally across rematches (first move rotates each rematch). Card and tile games cover the screen between turns ("Pass to Mia") so nobody sees anyone else's hand. Results are opt-in posts to the family feed; nothing counts toward stars or rankings.
 
 ### Puzzle Corner
 
@@ -227,8 +229,18 @@ Build command:  npx convex deploy --cmd 'npm run build'
 Output dir:     dist
 ```
 
+That command deploys Convex only on `main`. Pull-request builds set
+`CF_PAGES_BRANCH` to the head branch, and Convex 1.38 exits before the
+frontend build when `CONVEX_DEPLOY_KEY` is a production key. The wrapper at
+`scripts/pages-convex-deploy.mjs` (installed over `npx convex` on
+`postinstall`) runs `npm run build` for those previews and leaves production
+alone. Node is pinned to 22.23.4 in `.node-version` / `.nvmrc` because
+pnpm 11.1.1 requires Node >=22.13 and CVE-2026-111497 (Brotli decoder
+RCE) is fixed in 22.23.4; set `NODE_VERSION` on the Pages
+**preview** environment as well as production if the dashboard value should win.
+
 SPA fallback and security headers live in `public/_redirects` and
-`public/_headers`. Pages build env vars: `NODE_VERSION=22`,
+`public/_headers`. Pages build env vars: `NODE_VERSION=22.23.4`,
 `VITE_CONVEX_URL`, `CONVEX_DEPLOY_KEY` (secret).
 
 Manual deploys:
@@ -238,6 +250,16 @@ pnpm run pages:deploy   # build + wrangler pages deploy dist
 pnpm run convex:deploy  # backend only
 pnpm run pages:dev      # local preview via wrangler pages dev
 ```
+
+## Versioning and releases
+
+`package.json`'s `version` is the single source of truth — Vite injects it at build time and the app displays it on the Profile screen linking to `RELEASE_NOTES.md`.
+
+To release a user-facing change:
+
+1. Bump `version` in `package.json` (new feature: minor; fix only: patch).
+2. Add a `## [x.y.z] - YYYY-MM-DD` section to `CHANGELOG.md` and plain-English notes under `## x.y — <date>` in `RELEASE_NOTES.md` (`pnpm test` checks that both match `package.json`).
+3. Merge to `main` — Cloudflare Pages deploys automatically. Git tags (such as `v1.1.0` and `v1.2.0`) are optional; no manual tags are needed.
 
 ## License
 
