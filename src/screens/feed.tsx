@@ -1,32 +1,36 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo, lazy, Suspense } from 'react';
 import { useQuery, useMutation, useAction } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { useAuth } from '@/contexts/AuthContext';
-import { Send, Smile, Image, AtSign, X, Search, MessageCircle, Zap, Reply, ArrowDown } from 'lucide-react';
+import {
+  Send,
+  Smile,
+  Image,
+  AtSign,
+  X,
+  Search,
+  MessageCircle,
+  Zap,
+  Reply,
+  ArrowDown,
+  Plus,
+  Trash2,
+} from 'lucide-react';
 import { getGameName } from '@/lib/game-registry';
 import type { GifItem, GifSearchStatus } from '../../convex/gifs';
 
-const QUICK_EMOJIS = [
-  '😀','😂','🤣','😍','🥰','😎','🤩','🥳',
-  '😤','🔥','💪','👏','🙌','❤️','💜','⭐',
-  '🎮','🎲','🏆','🥇','🍜','☕','🎯','🧠',
-  '👍','👎','🤝','✌️','🫡','💀','😭','🫠',
-];
+const EmojiPicker = lazy(() =>
+  import('@/components/EmojiPicker').then(m => ({ default: m.EmojiPicker })),
+);
 
 // WhatsApp-style default reaction row.
-const REACTION_QUICK = ['👍','❤️','😂','😮','😢','🔥'];
+const REACTION_QUICK = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
 
 const LEGACY_STICKER_MAP: Record<string, string> = {
   happy: '🎉', gg: '🎮', fire: '🔥', clap: '👏',
   lol: '😂', love: '❤️', cool: '😎', sad: '😢',
   wow: '🤯', think: '🤔', noodle: '🍜', brain: '🧠',
 };
-
-interface MentionSuggestion {
-  id: string;
-  name: string;
-  avatar: string;
-}
 
 function dayLabel(ts: number): string {
   const d = new Date(ts);
@@ -105,10 +109,17 @@ function renderTextContent(content: string) {
       return <span key={i} className="font-bold text-accent">{part}</span>;
     }
     if (/^https?:\/\//i.test(part)) {
-      if (/\.(gif|jpg|jpeg|png|webp)(\?.*)?$/i.test(part)) {
-        return <img key={i} src={part} alt="" className="mt-1 rounded-xl max-w-[240px] w-full" loading="lazy" />;
-      }
-      return <a key={i} href={part} target="_blank" rel="noreferrer" className="underline underline-offset-2 break-all opacity-80">{part}</a>;
+      return (
+        <a
+          key={i}
+          href={part}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline underline-offset-2 break-all opacity-80"
+        >
+          {part}
+        </a>
+      );
     }
     return <span key={i}>{part}</span>;
   });
@@ -122,7 +133,10 @@ export function Feed() {
   useEffect(() => {
     if (kidMode) setTab('activity');
   }, [kidMode]);
+
   const [message, setMessage] = useState('');
+  const [sending, setSending] = useState(false);
+  const [chatError, setChatError] = useState('');
   const [showEmoji, setShowEmoji] = useState(false);
   const [showGif, setShowGif] = useState(false);
   const [gifQuery, setGifQuery] = useState('');
@@ -134,10 +148,11 @@ export function Feed() {
   const gifRequestId = useRef(0);
   const [showMention, setShowMention] = useState(false);
   const [mentionQuery, setMentionQuery] = useState('');
-  const [mentionSuggestions, setMentionSuggestions] = useState<MentionSuggestion[]>([]);
-  // Per-message actions popover (reactions + reply). Holds the post id of
+  // Per-message actions popover (reactions + reply + delete). Holds the post id of
   // the currently-tapped bubble, or null when nothing is open.
   const [actionsForPost, setActionsForPost] = useState<string | null>(null);
+  // When set, opens the full searchable emoji picker to add a custom reaction to this post.
+  const [reactingToPostId, setReactingToPostId] = useState<string | null>(null);
   // When set, the next message sent will quote this post (WhatsApp-style).
   const [replyTo, setReplyTo] = useState<any | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -151,21 +166,29 @@ export function Feed() {
 
   const chatData = useQuery(
     api.feed.getChatMessages,
-    player?.sessionToken ? { limit: 100, sessionToken: player.sessionToken } : 'skip',
+    player?.sessionToken && !kidMode ? { limit: 100, sessionToken: player.sessionToken } : 'skip',
   );
   const activityData = useQuery(
     api.feed.getActivity,
-    player?.sessionToken ? { limit: 50, sessionToken: player.sessionToken } : 'skip' as any,
+    player?.sessionToken ? { limit: 50, sessionToken: player.sessionToken } : 'skip',
   );
-  const searchResults = useQuery(
-    api.auth.searchPlayers as any,
-    mentionQuery.length >= 2 && player ? { query: mentionQuery, sessionToken: player.sessionToken } : 'skip' as any
-  );
+  // Approved family list for instant @mention suggestions (works on '@' tap & 1+ chars).
+  const familyPlayers = useQuery(api.auth.getAllPlayers, !kidMode ? {} : 'skip');
+
   const createPost = useMutation(api.feed.createPost);
   const toggleReaction = useMutation(api.feed.toggleReaction);
-
+  const deletePost = useMutation(api.feed.deletePost);
   const searchGifs = useAction(api.gifs.search);
   const sessionToken = player?.sessionToken;
+
+  const mentionSuggestions = useMemo(() => {
+    if (!showMention || !familyPlayers) return [];
+    const q = mentionQuery.trim().toLowerCase();
+    return familyPlayers
+      .filter(p => p.id !== player?.playerId)
+      .filter(p => !q || p.name.toLowerCase().includes(q))
+      .slice(0, 8);
+  }, [showMention, familyPlayers, mentionQuery, player?.playerId]);
 
   const loadGifs = useCallback(async (query: string) => {
     if (!sessionToken) return;
@@ -189,12 +212,6 @@ export function Feed() {
     gifSearchTimer.current = setTimeout(() => loadGifs(gifQuery), gifQuery ? 400 : 0);
     return () => { if (gifSearchTimer.current) clearTimeout(gifSearchTimer.current); };
   }, [showGif, gifQuery, loadGifs]);
-
-  useEffect(() => {
-    if (searchResults) {
-      setMentionSuggestions(searchResults.map((p: any) => ({ id: p.id, name: p.name, avatar: p.avatar })));
-    }
-  }, [searchResults]);
 
   const scrollToBottom = useCallback((smooth = true) => {
     feedEndRef.current?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto' });
@@ -225,46 +242,86 @@ export function Feed() {
   }, [chatData, scrollToBottom]);
 
   const handleSend = async () => {
-    if (!message.trim() || !player || !createPost) return;
+    if (!message.trim() || !player || !createPost || sending) return;
+    setSending(true);
+    setChatError('');
     try {
-      await createPost({
+      const res = await createPost({
         sessionToken: player.sessionToken,
         type: 'chat',
         content: message.trim(),
         ...(replyTo ? { replyToId: replyTo.id as any } : {}),
       });
+      if (res && 'error' in res && res.error) {
+        setChatError(res.error);
+        return;
+      }
       setMessage('');
       setShowEmoji(false);
       setShowGif(false);
+      setShowMention(false);
       setReplyTo(null);
       scrollToBottom();
-    } catch { /* send failed */ }
+    } catch {
+      setChatError("Couldn't send message — check your connection.");
+    } finally {
+      setSending(false);
+    }
   };
 
   const handleToggleReaction = async (postId: string, emoji: string) => {
     if (!player || !toggleReaction) return;
     setActionsForPost(null);
+    setReactingToPostId(null);
+    setChatError('');
     try {
-      await toggleReaction({ postId: postId as any, sessionToken: player.sessionToken, emoji });
-    } catch { /* toggle failed */ }
+      const res = await toggleReaction({ postId: postId as any, sessionToken: player.sessionToken, emoji });
+      if (res && 'error' in res && res.error) {
+        setChatError(res.error);
+      }
+    } catch {
+      setChatError("Couldn't update reaction — try again.");
+    }
+  };
+
+  const handleDeletePost = async (postId: string) => {
+    if (!player || !deletePost) return;
+    setActionsForPost(null);
+    setReactingToPostId(null);
+    setChatError('');
+    try {
+      const res = await deletePost({ postId: postId as any, sessionToken: player.sessionToken });
+      if (res && 'error' in res && res.error) {
+        setChatError(res.error);
+      }
+    } catch {
+      setChatError("Couldn't delete message — try again.");
+    }
   };
 
   const handleStartReply = (post: any) => {
     setReplyTo(post);
     setActionsForPost(null);
+    setReactingToPostId(null);
     inputRef.current?.focus();
   };
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value;
     setMessage(val);
+    if (chatError) setChatError('');
     const lastAt = val.lastIndexOf('@');
     if (lastAt >= 0 && lastAt === val.length - 1) {
-      setShowMention(true); setMentionQuery('');
+      setShowMention(true);
+      setMentionQuery('');
     } else if (lastAt >= 0) {
       const afterAt = val.slice(lastAt + 1);
-      if (!afterAt.includes(' ')) { setShowMention(true); setMentionQuery(afterAt); }
-      else setShowMention(false);
+      if (!afterAt.includes(' ')) {
+        setShowMention(true);
+        setMentionQuery(afterAt);
+      } else {
+        setShowMention(false);
+      }
     } else {
       setShowMention(false);
     }
@@ -272,8 +329,9 @@ export function Feed() {
 
   const insertMention = (name: string) => {
     const lastAt = message.lastIndexOf('@');
-    setMessage(message.slice(0, lastAt) + `@${name} `);
+    setMessage((lastAt >= 0 ? message.slice(0, lastAt) : message) + `@${name} `);
     setShowMention(false);
+    setMentionQuery('');
     inputRef.current?.focus();
   };
 
@@ -283,18 +341,29 @@ export function Feed() {
   };
 
   const sendGif = async (gifUrl: string) => {
-    if (!player || !createPost) return;
+    if (!player || !createPost || sending) return;
+    setSending(true);
+    setChatError('');
     try {
-      await createPost({
+      const res = await createPost({
         sessionToken: player.sessionToken,
         type: 'gif_url',
         content: gifUrl,
         ...(replyTo ? { replyToId: replyTo.id as any } : {}),
       });
-      setShowGif(false); setGifQuery('');
+      if (res && 'error' in res && res.error) {
+        setChatError(res.error);
+        return;
+      }
+      setShowGif(false);
+      setGifQuery('');
       setReplyTo(null);
       scrollToBottom();
-    } catch { /* send failed */ }
+    } catch {
+      setChatError("Couldn't send GIF — check your connection.");
+    } finally {
+      setSending(false);
+    }
   };
 
   const chatPosts = [...(chatData ?? [])].reverse();
@@ -304,7 +373,7 @@ export function Feed() {
     if (post.type === 'gif_url') {
       return <img src={post.content} alt="GIF" className="mt-1 rounded-xl max-w-[200px] w-full" loading="lazy" />;
     }
-    if (post.type === 'gif') {
+    if (post.type === 'gif' || post.type === 'sticker') {
       const emoji = LEGACY_STICKER_MAP[post.content];
       if (emoji) return <span className="text-4xl leading-none inline-block mt-1">{emoji}</span>;
       return <span className="text-sm italic opacity-60">{post.content}</span>;
@@ -320,6 +389,9 @@ export function Feed() {
     }
     return content;
   };
+
+  const isPostMine = (post: any) =>
+    post.authorId ? post.authorId === player?.playerId : post.authorName === player?.name;
 
   // Mark chat as read while it's on screen (drives the nav unread dot).
   // Keyed on the newest timestamp so unrelated re-renders don't re-fire.
@@ -345,29 +417,29 @@ export function Feed() {
 
         {/* Tab bar */}
         {!kidMode && (
-        <div className="flex gap-1">
-          {([
-            { id: 'chat', icon: MessageCircle, label: 'Chat' },
-            { id: 'activity', icon: Zap, label: 'Activity' },
-          ] as const).map(t => {
-            const Icon = t.icon;
-            const active = tab === t.id;
-            return (
-              <button
-                key={t.id}
-                onClick={() => setTab(t.id)}
-                className={`flex items-center gap-1.5 px-4 py-2 rounded-t-xl text-sm font-semibold transition-all border-b-2 ${
-                  active
-                    ? 'text-accent border-accent bg-accent/8'
-                    : 'text-text-muted border-transparent hover:text-text hover:bg-white/4'
-                }`}
-              >
-                <Icon size={14} />
-                {t.label}
-              </button>
-            );
-          })}
-        </div>
+          <div className="flex gap-1">
+            {([
+              { id: 'chat', icon: MessageCircle, label: 'Chat' },
+              { id: 'activity', icon: Zap, label: 'Activity' },
+            ] as const).map(t => {
+              const Icon = t.icon;
+              const active = tab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  onClick={() => setTab(t.id)}
+                  className={`flex items-center gap-1.5 px-4 py-2 rounded-t-xl text-sm font-semibold transition-all border-b-2 ${
+                    active
+                      ? 'text-accent border-accent bg-accent/8'
+                      : 'text-text-muted border-transparent hover:text-text hover:bg-white/4'
+                  }`}
+                >
+                  <Icon size={14} />
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
         )}
       </div>
 
@@ -376,246 +448,301 @@ export function Feed() {
 
       {/* Feed area */}
       <div className="flex-1 relative min-h-0">
-      <div ref={feedScrollRef} onScroll={handleFeedScroll} className="h-full overflow-y-auto">
-        {tab === 'chat' && (
-          chatPosts.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-full gap-3 text-text-muted pb-8">
-              <MessageCircle size={40} strokeWidth={1.5} className="opacity-30" />
-              <div className="text-center">
-                <p className="text-sm font-semibold">No messages yet</p>
-                <p className="text-xs opacity-60 mt-0.5">Say hello to other players!</p>
+        <div ref={feedScrollRef} onScroll={handleFeedScroll} className="h-full overflow-y-auto">
+          {tab === 'chat' && (
+            chatPosts.length === 0 ? (
+              <div className="flex flex-col items-center justify-center h-full gap-3 text-text-muted pb-8">
+                <MessageCircle size={40} strokeWidth={1.5} className="opacity-30" />
+                <div className="text-center">
+                  <p className="text-sm font-semibold">No messages yet</p>
+                  <p className="text-xs opacity-60 mt-0.5">Say hello to other players!</p>
+                </div>
               </div>
-            </div>
-          ) : (
-            <div className="px-3 py-4 space-y-1">
-              {chatPosts.map((post: any, idx: number) => {
-                const isMe = post.authorName === player?.name;
-                const prev = chatPosts[idx - 1] as any;
-                const next = chatPosts[idx + 1] as any;
-                // Groups also break on a >5min gap, not just author changes —
-                // a same-author burst hours apart shouldn't share one header.
-                const GROUP_GAP = 5 * 60 * 1000;
-                const isSameAuthorAsPrev = prev && prev.authorName === post.authorName
-                  && post.createdAt - prev.createdAt < GROUP_GAP;
-                const isSameAuthorAsNext = next && next.authorName === post.authorName
-                  && next.createdAt - post.createdAt < GROUP_GAP;
-                const isFirstInGroup = !isSameAuthorAsPrev;
-                const isLastInGroup = !isSameAuthorAsNext;
-                const addGap = isFirstInGroup && idx > 0;
-                const color = authorColor(post.authorName || '');
-                const newDay = !prev || dayLabel(prev.createdAt) !== dayLabel(post.createdAt);
+            ) : (
+              <div className="px-3 py-4 space-y-1">
+                {chatPosts.map((post: any, idx: number) => {
+                  const isMe = isPostMine(post);
+                  const prev = chatPosts[idx - 1] as any;
+                  const next = chatPosts[idx + 1] as any;
+                  // Groups also break on a >5min gap, not just author changes —
+                  // a same-author burst hours apart shouldn't share one header.
+                  const GROUP_GAP = 5 * 60 * 1000;
+                  const sameAuthor = (a: any, b: any) =>
+                    a && b && (a.authorId && b.authorId ? a.authorId === b.authorId : a.authorName === b.authorName);
+                  const isSameAuthorAsPrev = sameAuthor(prev, post)
+                    && post.createdAt - prev.createdAt < GROUP_GAP;
+                  const isSameAuthorAsNext = sameAuthor(next, post)
+                    && next.createdAt - post.createdAt < GROUP_GAP;
+                  const isFirstInGroup = !isSameAuthorAsPrev;
+                  const isLastInGroup = !isSameAuthorAsNext;
+                  const addGap = isFirstInGroup && idx > 0;
+                  const color = authorColor(post.authorName || '');
+                  const newDay = !prev || dayLabel(prev.createdAt) !== dayLabel(post.createdAt);
 
-                return (
-                  <div key={post.id}>
-                  {newDay && (
-                    <div className="flex items-center gap-3 py-2" aria-hidden>
-                      <div className="flex-1 h-px bg-white/5" />
-                      <span className="text-[10px] text-text-muted font-semibold uppercase tracking-wider">{dayLabel(post.createdAt)}</span>
-                      <div className="flex-1 h-px bg-white/5" />
-                    </div>
-                  )}
-                  <div
-                    className={`flex gap-2 ${isMe ? 'flex-row-reverse' : 'flex-row'} ${addGap && !newDay ? 'mt-3' : ''}`}
-                  >
-                    {/* Avatar column (others only) — anchored to the last
-                        bubble in a group, WhatsApp-style; space is always
-                        reserved so bubbles line up. */}
-                    {!isMe && (
-                      <div className="w-8 flex-shrink-0 flex items-end justify-center">
-                        {isLastInGroup && (
-                          <span className="text-2xl leading-none pb-0.5">{post.authorAvatar || '🎮'}</span>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Bubble */}
-                    <div className={`max-w-[72%] ${isMe ? 'items-end' : 'items-start'} flex flex-col`}>
-                      {isFirstInGroup && (
-                        <span className={`text-[11px] font-bold mb-1 ${isMe ? 'mr-1 text-accent' : `ml-2 ${color.name}`}`}>
-                          {isMe ? 'You' : post.authorName}
-                        </span>
+                  return (
+                    <div key={post.id}>
+                      {newDay && (
+                        <div className="flex items-center gap-3 py-2" aria-hidden>
+                          <div className="flex-1 h-px bg-white/5" />
+                          <span className="text-[10px] text-text-muted font-semibold uppercase tracking-wider">{dayLabel(post.createdAt)}</span>
+                          <div className="flex-1 h-px bg-white/5" />
+                        </div>
                       )}
-                      <div className={`relative ${!isMe ? 'pl-2' : ''}`}>
-                        {/* Per-author colour stripe on others' bubbles — persistent identifier */}
+                      <div
+                        className={`flex gap-2 ${isMe ? 'flex-row-reverse' : 'flex-row'} ${addGap && !newDay ? 'mt-3' : ''}`}
+                      >
+                        {/* Avatar column (others only) — anchored to the last
+                            bubble in a group, WhatsApp-style; space is always
+                            reserved so bubbles line up. */}
                         {!isMe && (
-                          <span
-                            className={`absolute left-0 top-0 bottom-0 w-1 rounded-full ${color.stripe}`}
-                            aria-hidden
-                          />
+                          <div className="w-8 flex-shrink-0 flex items-end justify-center">
+                            {isLastInGroup && (
+                              <span className="text-2xl leading-none pb-0.5">{post.authorAvatar || '🎮'}</span>
+                            )}
+                          </div>
                         )}
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={(e) => {
-                            // Let links/images inside the bubble keep their own click semantics.
-                            if ((e.target as HTMLElement).closest('a, img')) return;
-                            setActionsForPost(prev => prev === post.id ? null : post.id);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              setActionsForPost(prev => prev === post.id ? null : post.id);
-                            }
-                          }}
-                          className={`rounded-2xl px-3 py-2 text-sm break-words leading-relaxed cursor-pointer transition-shadow ${
-                            isMe
-                              ? `bg-accent text-bg ${isFirstInGroup ? 'rounded-tr-sm' : ''} ${isLastInGroup ? 'rounded-br-sm' : ''}`
-                              : `bg-card text-text ${isFirstInGroup ? 'rounded-tl-sm' : ''} ${isLastInGroup ? 'rounded-bl-sm' : ''}`
-                          } ${actionsForPost === post.id ? 'ring-2 ring-accent/50' : ''}`}
-                        >
-                          {/* Quoted reply preview at top of bubble */}
-                          {post.replyToId && post.replyToContent && (
-                            <div className={`mb-1.5 rounded-lg pl-2 pr-2 py-1 border-l-2 ${
-                              isMe
-                                ? 'bg-black/15 border-bg/40'
-                                : 'bg-white/5 border-white/20'
-                            }`}>
-                              <div className={`text-[10px] font-bold ${isMe ? 'opacity-80' : authorColor(post.replyToAuthorName || '').name}`}>
-                                {post.replyToAuthorName === player?.name ? 'You' : post.replyToAuthorName}
-                              </div>
-                              <div className={`text-[11px] truncate ${isMe ? 'opacity-70' : 'opacity-60'}`}>
-                                {quotedPreview(post.replyToType, post.replyToContent)}
-                              </div>
+
+                        {/* Bubble */}
+                        <div className={`max-w-[78%] sm:max-w-[72%] ${isMe ? 'items-end' : 'items-start'} flex flex-col`}>
+                          {isFirstInGroup && (
+                            <span className={`text-[11px] font-bold mb-1 ${isMe ? 'mr-1 text-accent' : `ml-2 ${color.name}`}`}>
+                              {isMe ? 'You' : post.authorName}
+                            </span>
+                          )}
+                          <div className={`relative ${!isMe ? 'pl-2' : ''}`}>
+                            {/* Per-author colour stripe on others' bubbles — persistent identifier */}
+                            {!isMe && (
+                              <span
+                                className={`absolute left-0 top-0 bottom-0 w-1 rounded-full ${color.stripe}`}
+                                aria-hidden
+                              />
+                            )}
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              onClick={(e) => {
+                                // Let links/images inside the bubble keep their own click semantics.
+                                if ((e.target as HTMLElement).closest('a, img')) return;
+                                setActionsForPost(prevId => prevId === post.id ? null : post.id);
+                                setReactingToPostId(null);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setActionsForPost(prevId => prevId === post.id ? null : post.id);
+                                  setReactingToPostId(null);
+                                }
+                              }}
+                              className={`rounded-2xl px-3 py-2 text-sm break-words leading-relaxed cursor-pointer transition-shadow ${
+                                isMe
+                                  ? `bg-accent text-bg ${isFirstInGroup ? 'rounded-tr-sm' : ''} ${isLastInGroup ? 'rounded-br-sm' : ''}`
+                                  : `bg-card text-text ${isFirstInGroup ? 'rounded-tl-sm' : ''} ${isLastInGroup ? 'rounded-bl-sm' : ''}`
+                              } ${actionsForPost === post.id ? 'ring-2 ring-accent/50' : ''}`}
+                            >
+                              {/* Quoted reply preview at top of bubble */}
+                              {post.replyToId && post.replyToContent && (
+                                <div className={`mb-1.5 rounded-lg pl-2 pr-2 py-1 border-l-2 ${
+                                  isMe
+                                    ? 'bg-black/15 border-bg/40'
+                                    : 'bg-white/5 border-white/20'
+                                }`}>
+                                  <div className={`text-[10px] font-bold ${isMe ? 'opacity-80' : authorColor(post.replyToAuthorName || '').name}`}>
+                                    {post.replyToAuthorName === player?.name ? 'You' : post.replyToAuthorName}
+                                  </div>
+                                  <div className={`text-[11px] truncate ${isMe ? 'opacity-70' : 'opacity-60'}`}>
+                                    {quotedPreview(post.replyToType, post.replyToContent)}
+                                  </div>
+                                </div>
+                              )}
+                              {renderChatContent(post)}
+                            </div>
+                          </div>
+
+                          {/* Reactions row */}
+                          {post.reactions && post.reactions.length > 0 && (
+                            <div className={`flex flex-wrap gap-1 mt-1 ${isMe ? 'justify-end mr-1' : 'ml-2'}`}>
+                              {groupReactions(post.reactions, player?.playerId).map(g => (
+                                <button
+                                  key={g.emoji}
+                                  type="button"
+                                  onClick={() => handleToggleReaction(post.id, g.emoji)}
+                                  title={g.names.join(', ')}
+                                  className={`flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] border transition-colors ${
+                                    g.mine
+                                      ? 'bg-accent/15 border-accent/50 text-accent'
+                                      : 'bg-card border-white/10 text-text hover:bg-card-hover'
+                                  }`}
+                                >
+                                  <span className="text-sm leading-none">{g.emoji}</span>
+                                  {g.count > 1 && <span className="font-semibold">{g.count}</span>}
+                                </button>
+                              ))}
                             </div>
                           )}
-                          {renderChatContent(post)}
+
+                          {/* Actions popover (reactions + search more + reply + delete own) */}
+                          {actionsForPost === post.id && (
+                            <div className={`mt-1.5 flex flex-wrap items-center gap-1 bg-card border border-white/10 rounded-2xl px-1.5 py-1 shadow-lg ${
+                              isMe ? 'self-end mr-1' : 'self-start ml-2'
+                            }`}>
+                              {REACTION_QUICK.map(e => (
+                                <button
+                                  key={e}
+                                  type="button"
+                                  onClick={() => handleToggleReaction(post.id, e)}
+                                  className="text-lg w-7 h-7 flex items-center justify-center rounded-full hover:bg-card-hover active:scale-90 transition-all"
+                                >
+                                  {e}
+                                </button>
+                              ))}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReactingToPostId(post.id);
+                                  setActionsForPost(null);
+                                  setShowEmoji(false);
+                                  setShowGif(false);
+                                }}
+                                aria-label="Search more reaction emojis"
+                                title="More emojis"
+                                className="w-7 h-7 flex items-center justify-center rounded-full text-text-muted hover:text-accent hover:bg-card-hover transition-colors"
+                              >
+                                <Plus size={14} />
+                              </button>
+                              <span className="w-px h-5 bg-white/10 mx-0.5" aria-hidden />
+                              <button
+                                type="button"
+                                onClick={() => handleStartReply(post)}
+                                className="flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-full text-text-muted hover:text-text hover:bg-card-hover transition-colors"
+                                title="Reply"
+                              >
+                                <Reply size={13} />
+                                Reply
+                              </button>
+                              {isMe && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeletePost(post.id)}
+                                  className="flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-full text-danger/80 hover:text-danger hover:bg-danger/10 transition-colors"
+                                  title="Delete message"
+                                  aria-label="Delete message"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Time — show only on last in a group */}
+                          {isLastInGroup && (
+                            <span className="text-[10px] text-text-muted mt-1 mx-1">{formatTime(post.createdAt)}</span>
+                          )}
                         </div>
                       </div>
-
-                      {/* Reactions row */}
-                      {post.reactions && post.reactions.length > 0 && (
-                        <div className={`flex flex-wrap gap-1 mt-1 ${isMe ? 'justify-end mr-1' : 'ml-2'}`}>
-                          {groupReactions(post.reactions, player?.playerId).map(g => (
-                            <button
-                              key={g.emoji}
-                              type="button"
-                              onClick={() => handleToggleReaction(post.id, g.emoji)}
-                              title={g.names.join(', ')}
-                              className={`flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] border transition-colors ${
-                                g.mine
-                                  ? 'bg-accent/15 border-accent/50 text-accent'
-                                  : 'bg-card border-white/10 text-text hover:bg-card-hover'
-                              }`}
-                            >
-                              <span className="text-sm leading-none">{g.emoji}</span>
-                              {g.count > 1 && <span className="font-semibold">{g.count}</span>}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
-                      {/* Actions popover (reactions row + reply) — shown when bubble tapped */}
-                      {actionsForPost === post.id && (
-                        <div className={`mt-1.5 flex items-center gap-1 bg-card border border-white/10 rounded-full px-1.5 py-1 shadow-lg ${
-                          isMe ? 'self-end mr-1' : 'self-start ml-2'
-                        }`}>
-                          {REACTION_QUICK.map(e => (
-                            <button
-                              key={e}
-                              type="button"
-                              onClick={() => handleToggleReaction(post.id, e)}
-                              className="text-lg w-7 h-7 flex items-center justify-center rounded-full hover:bg-card-hover active:scale-90 transition-all"
-                            >
-                              {e}
-                            </button>
-                          ))}
-                          <span className="w-px h-5 bg-white/10 mx-0.5" aria-hidden />
-                          <button
-                            type="button"
-                            onClick={() => handleStartReply(post)}
-                            className="flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-full text-text-muted hover:text-text hover:bg-card-hover transition-colors"
-                            title="Reply"
-                          >
-                            <Reply size={13} />
-                            Reply
-                          </button>
-                        </div>
-                      )}
-
-                      {/* Time — show only on last in a group */}
-                      {isLastInGroup && (
-                        <span className="text-[10px] text-text-muted mt-1 mx-1">{formatTime(post.createdAt)}</span>
-                      )}
                     </div>
-                  </div>
-                  </div>
-                );
-              })}
-              <div ref={feedEndRef} />
-            </div>
-          )
-        )}
-
-        {tab === 'activity' && (
-          activityPosts.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-full gap-3 text-text-muted pb-8">
-              <Zap size={40} strokeWidth={1.5} className="opacity-30" />
-              <div className="text-center">
-                <p className="text-sm font-semibold">No activity yet</p>
-                <p className="text-xs opacity-60 mt-0.5">Play games to see your achievements here</p>
+                  );
+                })}
+                <div ref={feedEndRef} />
               </div>
-            </div>
-          ) : (
-            <div className="p-3 space-y-2">
-              {activityPosts.map((post: any) => {
-                const isMe = post.authorName === player?.name;
-                const hasStars = /star/i.test(post.content);
-                return (
-                  <div
-                    key={post.id}
-                    className={`flex items-start gap-3 p-3 rounded-xl border transition-colors ${
-                      isMe
-                        ? 'bg-accent/8 border-accent/20'
-                        : 'bg-card border-white/5'
-                    }`}
-                  >
-                    <span className="text-2xl flex-shrink-0 mt-0.5">{post.authorAvatar || '🎮'}</span>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className={`font-bold text-sm ${isMe ? 'text-accent' : 'text-text'}`}>
-                          {post.authorName}
-                        </span>
-                        {isMe && (
-                          <span className="text-[10px] bg-accent text-bg font-bold px-1.5 py-0.5 rounded-full">YOU</span>
-                        )}
-                        <span className="text-[10px] text-text-muted">{formatTime(post.createdAt)}</span>
-                      </div>
-                      <p className={`text-xs mt-0.5 leading-relaxed ${isMe ? 'text-text' : 'text-text-muted'}`}>
-                        {formatActivityContent(post.content)}
-                      </p>
-                    </div>
-                    {hasStars && <span className="text-lg flex-shrink-0">⭐</span>}
-                  </div>
-                );
-              })}
-            </div>
-          )
-        )}
-      </div>
+            )
+          )}
 
-      {/* New-messages pill — appears when new posts land while the reader
-          is scrolled up in history. */}
-      {tab === 'chat' && newBelow > 0 && (
-        <button
-          onClick={() => scrollToBottom()}
-          className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 bg-accent text-bg text-xs font-bold pl-3 pr-4 py-2 rounded-full shadow-lg active:scale-95 transition-transform"
-        >
-          <ArrowDown size={13} />
-          {newBelow} new message{newBelow === 1 ? '' : 's'}
-        </button>
-      )}
+          {tab === 'activity' && (
+            activityPosts.length === 0 ? (
+              <div className="flex flex-col items-center justify-center h-full gap-3 text-text-muted pb-8">
+                <Zap size={40} strokeWidth={1.5} className="opacity-30" />
+                <div className="text-center">
+                  <p className="text-sm font-semibold">No activity yet</p>
+                  <p className="text-xs opacity-60 mt-0.5">Play games to see your achievements here</p>
+                </div>
+              </div>
+            ) : (
+              <div className="p-3 space-y-2">
+                {activityPosts.map((post: any) => {
+                  const isMe = isPostMine(post);
+                  const hasStars = /star|⭐/i.test(post.content);
+                  return (
+                    <div
+                      key={post.id}
+                      className={`flex items-start gap-3 p-3 rounded-xl border transition-colors ${
+                        isMe
+                          ? 'bg-accent/8 border-accent/20'
+                          : 'bg-card border-white/5'
+                      }`}
+                    >
+                      <span className="text-2xl flex-shrink-0 mt-0.5">{post.authorAvatar || '🎮'}</span>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className={`font-bold text-sm ${isMe ? 'text-accent' : 'text-text'}`}>
+                            {post.authorName}
+                          </span>
+                          {isMe && (
+                            <span className="text-[10px] bg-accent text-bg font-bold px-1.5 py-0.5 rounded-full">YOU</span>
+                          )}
+                          <span className="text-[10px] text-text-muted">{formatTime(post.createdAt)}</span>
+                        </div>
+                        <p className={`text-xs mt-0.5 leading-relaxed ${isMe ? 'text-text' : 'text-text-muted'}`}>
+                          {formatActivityContent(post.content)}
+                        </p>
+                      </div>
+                      {hasStars && <span className="text-lg flex-shrink-0">⭐</span>}
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          )}
+        </div>
+
+        {/* New-messages pill — appears when new posts land while the reader
+            is scrolled up in history. */}
+        {tab === 'chat' && newBelow > 0 && (
+          <button
+            onClick={() => scrollToBottom()}
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 bg-accent text-bg text-xs font-bold pl-3 pr-4 py-2 rounded-full shadow-lg active:scale-95 transition-transform"
+          >
+            <ArrowDown size={13} />
+            {newBelow} new message{newBelow === 1 ? '' : 's'}
+          </button>
+        )}
       </div>
 
       {/* Compose bar (chat only) */}
       {tab === 'chat' && (
         <div className="flex-shrink-0 bg-surface border-t border-white/5 p-3 space-y-2">
+          {/* Error banner */}
+          {chatError && (
+            <div role="alert" className="flex items-center justify-between gap-2 bg-danger/10 border border-danger/30 text-danger rounded-xl px-3 py-2 text-xs">
+              <span>{chatError}</span>
+              <button
+                type="button"
+                onClick={() => setChatError('')}
+                aria-label="Dismiss error"
+                className="p-0.5 hover:opacity-80"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
+
+          {/* Custom reaction picker */}
+          {reactingToPostId && (
+            <Suspense fallback={<div className="bg-card rounded-xl border border-white/10 p-4 text-center text-xs text-text-muted">Loading emojis…</div>}>
+              <EmojiPicker
+                placeholder="Search reaction emojis…"
+                onSelect={emoji => handleToggleReaction(reactingToPostId, emoji)}
+                onClose={() => setReactingToPostId(null)}
+              />
+            </Suspense>
+          )}
+
           {/* Reply preview — shown above the input when replying to a message */}
           {replyTo && (
             <div className="flex items-center gap-2 bg-card border border-white/10 rounded-xl pl-2 pr-1.5 py-1.5">
               <Reply size={14} className="text-accent flex-shrink-0" />
               <div className="flex-1 min-w-0 border-l-2 border-accent pl-2">
                 <div className="text-[10px] font-bold text-accent">
-                  Replying to {replyTo.authorName === player?.name ? 'yourself' : replyTo.authorName}
+                  Replying to {isPostMine(replyTo) ? 'yourself' : replyTo.authorName}
                 </div>
                 <div className="text-[11px] text-text-muted truncate">
                   {quotedPreview(replyTo.type, replyTo.content)}
@@ -633,10 +760,11 @@ export function Feed() {
 
           {/* Mention dropdown */}
           {showMention && mentionSuggestions.length > 0 && (
-            <div className="bg-card rounded-xl border border-white/10 overflow-hidden max-h-32 overflow-y-auto">
+            <div className="bg-card rounded-xl border border-white/10 overflow-hidden max-h-36 overflow-y-auto">
               {mentionSuggestions.map(s => (
                 <button
                   key={s.id}
+                  type="button"
                   onClick={() => insertMention(s.name)}
                   className="w-full flex items-center gap-2 px-3 py-2 hover:bg-card-hover text-left text-sm"
                 >
@@ -647,21 +775,14 @@ export function Feed() {
             </div>
           )}
 
-          {/* Emoji picker */}
+          {/* Searchable emoji picker */}
           {showEmoji && (
-            <div className="bg-card rounded-xl border border-white/10 p-3">
-              <div className="grid grid-cols-8 gap-1">
-                {QUICK_EMOJIS.map(e => (
-                  <button
-                    key={e}
-                    onClick={() => insertEmoji(e)}
-                    className="text-xl p-1.5 rounded-lg hover:bg-card-hover active:scale-90 transition-all"
-                  >
-                    {e}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <Suspense fallback={<div className="bg-card rounded-xl border border-white/10 p-4 text-center text-xs text-text-muted">Loading emojis…</div>}>
+              <EmojiPicker
+                onSelect={insertEmoji}
+                onClose={() => setShowEmoji(false)}
+              />
+            </Suspense>
           )}
 
           {/* GIF picker */}
@@ -700,8 +821,9 @@ export function Feed() {
                         {gifResults.map(g => (
                           <button
                             key={g.id}
+                            disabled={sending}
                             onClick={() => sendGif(g.url)}
-                            className="rounded-lg overflow-hidden hover:ring-2 ring-accent active:scale-95 transition-all bg-surface"
+                            className="rounded-lg overflow-hidden hover:ring-2 ring-accent active:scale-95 transition-all bg-surface disabled:opacity-50"
                           >
                             <img src={g.preview} alt={g.title} loading="lazy" className="w-full h-auto" />
                           </button>
@@ -729,27 +851,42 @@ export function Feed() {
             {/* Tool buttons */}
             <div className="flex items-center gap-0.5">
               <button
-                onClick={() => { setShowEmoji(!showEmoji); setShowGif(false); }}
+                type="button"
+                onClick={() => {
+                  setShowEmoji(v => !v);
+                  setShowGif(false);
+                  setReactingToPostId(null);
+                }}
                 className={`p-2 rounded-xl transition-colors ${showEmoji ? 'bg-accent/20 text-accent' : 'text-text-muted hover:text-text hover:bg-white/5'}`}
                 title="Emoji"
+                aria-label="Toggle emoji picker"
               >
                 <Smile size={18} />
               </button>
               <button
-                onClick={() => { setShowGif(!showGif); setShowEmoji(false); }}
+                type="button"
+                onClick={() => {
+                  setShowGif(v => !v);
+                  setShowEmoji(false);
+                  setReactingToPostId(null);
+                }}
                 className={`p-2 rounded-xl transition-colors ${showGif ? 'bg-accent/20 text-accent' : 'text-text-muted hover:text-text hover:bg-white/5'}`}
                 title="GIF"
+                aria-label="Toggle GIF picker"
               >
                 <Image size={18} />
               </button>
               <button
+                type="button"
                 onClick={() => {
-                  setMessage(prev => prev + '@');
-                  setShowMention(true); setMentionQuery('');
+                  setMessage(prev => (prev.endsWith('@') ? prev : prev + '@'));
+                  setShowMention(true);
+                  setMentionQuery('');
                   inputRef.current?.focus();
                 }}
-                className="p-2 rounded-xl text-text-muted hover:text-text hover:bg-white/5 transition-colors"
+                className={`p-2 rounded-xl transition-colors ${showMention ? 'bg-accent/20 text-accent' : 'text-text-muted hover:text-text hover:bg-white/5'}`}
                 title="Mention"
+                aria-label="Mention a player"
               >
                 <AtSign size={18} />
               </button>
@@ -778,8 +915,10 @@ export function Feed() {
 
             {/* Send */}
             <button
+              type="button"
               onClick={handleSend}
-              disabled={!message.trim()}
+              disabled={!message.trim() || sending}
+              aria-label="Send message"
               className="w-10 h-10 rounded-2xl bg-accent text-bg flex items-center justify-center hover:opacity-90 active:scale-95 disabled:opacity-25 transition-all flex-shrink-0"
             >
               <Send size={15} />

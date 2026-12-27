@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import './index.css';
 import { ConvexClientProvider } from '@/lib/convex';
 import { AuthProvider } from '@/contexts/AuthContext';
+import { AudioProvider } from '@/contexts/AudioContext';
 import { AppRouter } from './App';
 
 // Register all game metadata + lazy loaders (no component code imported)
@@ -12,7 +13,9 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ConvexClientProvider>
       <AuthProvider>
-        <AppRouter />
+        <AudioProvider>
+          <AppRouter />
+        </AudioProvider>
       </AuthProvider>
     </ConvexClientProvider>
   </StrictMode>,

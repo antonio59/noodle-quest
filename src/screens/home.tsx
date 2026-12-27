@@ -1,9 +1,9 @@
 import { useNavigate } from 'react-router-dom';
-import { useQuery } from 'convex/react';
+import { useMutation, useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { getAllGames } from '@/lib/game-registry';
-import { Star, Zap, Gamepad2, Sparkles, ChevronRight, ArrowRight, Swords } from 'lucide-react';
+import { Star, Zap, Gamepad2, Sparkles, ChevronRight, ArrowRight, Swords, Globe, X } from 'lucide-react';
 import { getGame } from '@/lib/game-registry';
 import { computeBonusTiers, getBonusTier } from '@/lib/bonus-multiplier';
 import { getRankTier, RANK_TIERS } from '@/lib/rank-tiers';
@@ -28,8 +28,17 @@ export function Home() {
   const monthlyPlays = useQuery(api.games.getMonthlyPlayCounts, {});
   const pendingChallenges = useQuery(
     api.challenges.getPendingChallenges,
-    player?.sessionToken ? { sessionToken: player.sessionToken } : 'skip' as any,
+    player?.sessionToken ? { sessionToken: player.sessionToken } : 'skip',
   ) ?? [];
+  const activeGames = useQuery(
+    api.multiplayer.getActiveGames,
+    player?.sessionToken ? { sessionToken: player.sessionToken } : 'skip',
+  ) ?? [];
+  const pendingInvites = useQuery(
+    api.multiplayer.getPendingInvites,
+    player?.sessionToken ? { sessionToken: player.sessionToken } : 'skip',
+  ) ?? [];
+  const declineInvite = useMutation(api.multiplayer.declineInvite);
   const bonusTiers = monthlyPlays ? computeBonusTiers(monthlyPlays.counts, games.map(g => g.id)) : {};
 
   const gameStages = stats?.gameStages ?? {};
@@ -53,7 +62,7 @@ export function Home() {
   // Quick Play: played games first (by recency), then unplayed
   const played = games
     .filter(g => (gameStages[g.id]?.timesPlayed ?? 0) > 0)
-    .sort((a, b) => (gameStages[b.id]?.timesPlayed ?? 0) - (gameStages[a.id]?.timesPlayed ?? 0));
+    .sort((a, b) => (gameStages[b.id]?.lastPlayed ?? 0) - (gameStages[a.id]?.lastPlayed ?? 0));
   const unplayed = games.filter(g => (gameStages[g.id]?.timesPlayed ?? 0) === 0);
   const quickPlay = [...played, ...unplayed].slice(0, 4);
 
@@ -133,6 +142,95 @@ export function Home() {
 
         {/* ── Weekly family puzzle ────────────────────────── */}
         <WeeklyPuzzleCard />
+
+        {/* ── Active online multiplayer games ─────────────── */}
+        {activeGames.length > 0 && (
+          <div className="space-y-2">
+            <h2 className="text-sm font-bold flex items-center gap-1.5 text-accent">
+              <Globe size={15} aria-hidden /> Online games in progress
+            </h2>
+            {activeGames.map(g => {
+              const game = getGame(g.gameId);
+              return (
+                <button
+                  key={g._id}
+                  onClick={() => navigate(`/play/${g.gameId}`, {
+                    state: {
+                      stage: 1,
+                      fromTab: 'board',
+                      multiplayer: true,
+                      sessionId: g._id,
+                    },
+                  })}
+                  className="w-full flex items-center gap-3 bg-accent/8 hover:bg-accent/15 border border-accent/25 rounded-2xl px-4 py-3 text-left transition-all active:scale-[0.99] focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <span className="text-2xl flex-shrink-0" aria-hidden>{g.opponentAvatar || game?.emoji || '🎲'}</span>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <p className="text-sm font-bold truncate">{game?.name ?? g.gameId}</p>
+                      {g.isMyTurn && (
+                        <span className="text-[10px] bg-success/20 text-success border border-success/30 font-bold px-1.5 py-0.5 rounded-full flex-shrink-0">
+                          Your turn
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-text-muted truncate">
+                      vs {g.opponentName ?? 'Family'}{g.playerCount > 2 ? ` (+${g.playerCount - 2})` : ''}
+                    </p>
+                  </div>
+                  <span className="flex items-center gap-1 text-xs font-bold text-accent flex-shrink-0">
+                    Rejoin <ChevronRight size={14} aria-hidden />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* ── Direct multiplayer invites ──────────────────── */}
+        {pendingInvites.length > 0 && (
+          <div className="space-y-2">
+            <h2 className="text-sm font-bold flex items-center gap-1.5 text-success">
+              <Globe size={15} aria-hidden /> Game invites
+            </h2>
+            {pendingInvites.map(inv => {
+              const game = getGame(inv.gameId);
+              return (
+                <div
+                  key={inv._id}
+                  className="flex items-center gap-3 bg-success/8 border border-success/25 rounded-2xl px-4 py-3"
+                >
+                  <span className="text-2xl flex-shrink-0" aria-hidden>{inv.fromAvatar}</span>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-bold truncate">{inv.fromName} invited you!</p>
+                    <p className="text-xs text-text-muted truncate">
+                      Play {game ? `${game.emoji} ${game.name}` : inv.gameId} online
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/invite/${inv.gameId}/${inv.inviteCode}`)}
+                    className="bg-success text-bg text-xs font-bold px-3 py-1.5 rounded-xl hover:opacity-90 active:scale-95 flex-shrink-0"
+                  >
+                    Join
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (player?.sessionToken) {
+                        void declineInvite({ inviteCode: inv.inviteCode, sessionToken: player.sessionToken });
+                      }
+                    }}
+                    aria-label={`Decline invite from ${inv.fromName}`}
+                    className="p-1.5 rounded-lg text-text-muted hover:text-text hover:bg-white/5 flex-shrink-0"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         {/* ── Pending challenges ──────────────────────────── */}
         {pendingChallenges.length > 0 && (
@@ -226,7 +324,12 @@ export function Home() {
               return (
                 <button
                   key={g.id}
-                  onClick={() => navigate(`/play/${g.id}`, { state: { stage: 1 } })}
+                  onClick={() => navigate(`/play/${g.id}`, {
+                    state: {
+                      stage: gs?.lastStage ?? 1,
+                      fromTab: g.category === 'board' ? 'board' : g.category === 'breathe' ? 'breathe' : 'brain',
+                    },
+                  })}
                   className="bg-card hover:bg-card-hover rounded-2xl p-4 text-left transition-all active:scale-[0.97] border border-white/5 hover:border-white/10 group relative overflow-hidden flex flex-col"
                 >
                   {/* New badge */}

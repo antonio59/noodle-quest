@@ -1,14 +1,14 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { useQuery } from 'convex/react';
+import { useMutation, useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { useAuth } from '@/contexts/AuthContext';
+import { useAudio, type AudioContextValue } from '@/contexts/AudioContext';
 import { getAllGames } from '@/lib/game-registry';
 import { GAME_CATEGORIES, type GameCategory } from '@/types';
-import { Heart, Search, Play, Pause, Wind, Star, Sparkles, Volume2, VolumeX, Moon, Smartphone, Globe, Puzzle as PuzzleIcon } from 'lucide-react';
+import { Heart, Search, Play, Pause, Wind, Star, Sparkles, Volume2, VolumeX, Moon, Smartphone, Globe, Puzzle as PuzzleIcon, X } from 'lucide-react';
 import { RequestGameModal } from '@/components/RequestGameModal';
 import { GameArt } from '@/components/GameArt';
-import { useAudioEngine } from '@/hooks/useAudioEngine';
 import { TRACKS } from '@/tracks/track-list';
 import { computeBonusTiers, getBonusTier } from '@/lib/bonus-multiplier';
 
@@ -105,12 +105,25 @@ export function GameHub() {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = searchParams.get('tab') || 'brain';
   const [tab, setTab] = useState(initialTab);
-  const audio = useAudioEngine();
+  const audio = useAudio();
   const { player } = useAuth();
+
+  // Keep local tab synced when the URL query changes (e.g. clicking now-playing pill or back/forward).
+  useEffect(() => {
+    const paramTab = searchParams.get('tab') || 'brain';
+    setTab(paramTab);
+  }, [searchParams]);
+
   const playerStats = useQuery(
     api.games.getPlayerStats,
-    player?.sessionToken ? { sessionToken: player.sessionToken } : 'skip' as any,
+    player?.sessionToken ? { sessionToken: player.sessionToken } : 'skip',
   );
+  const serverFavorites = useQuery(
+    api.games.getFavorites,
+    player?.sessionToken ? { sessionToken: player.sessionToken } : 'skip',
+  );
+  const toggleFavoriteMutation = useMutation(api.games.toggleFavorite);
+
   const gameStages = playerStats?.gameStages ?? {};
   const monthlyPlays = useQuery(api.games.getMonthlyPlayCounts, {});
   const bonusTiers = monthlyPlays
@@ -122,12 +135,23 @@ export function GameHub() {
   });
   const [category, setCategory] = useState<GameCategory | 'all'>('all');
   const [search, setSearch] = useState('');
-  const [favorites, setFavorites] = useState<Set<string>>(() => {
-    try {
-      return new Set(JSON.parse(localStorage.getItem('nq_favorites') || '[]'));
-    } catch { return new Set(); }
-  });
+  const [boardSearch, setBoardSearch] = useState('');
+  const [optimisticFavs, setOptimisticFavs] = useState<Record<string, boolean>>({});
   const [showRequestGame, setShowRequestGame] = useState(false);
+
+  // Clear optimistic overrides once Convex reflects the new state.
+  useEffect(() => {
+    if (serverFavorites) setOptimisticFavs({});
+  }, [serverFavorites]);
+
+  const favorites = useMemo(() => {
+    const set = new Set<string>(serverFavorites ?? []);
+    for (const [id, val] of Object.entries(optimisticFavs)) {
+      if (val) set.add(id);
+      else set.delete(id);
+    }
+    return set;
+  }, [serverFavorites, optimisticFavs]);
 
   const allGames = getAllGames();
   const brainGames = allGames.filter(g => g.category !== 'board' && g.category !== 'breathe');
@@ -137,22 +161,29 @@ export function GameHub() {
     return true;
   });
 
-  const favGames = brainGames.filter(g => favorites.has(g.id));
+  const favGames = allGames.filter(g => favorites.has(g.id));
   // Search matches from OTHER tabs (board, breathe) — surfaced under the
-  // main results so any of the 51 games is findable from the search box.
+  // main results so any of the games is findable from the search box.
   const crossTabMatches = search
     ? allGames.filter(g =>
         (g.category === 'board' || g.category === 'breathe') &&
         g.name.toLowerCase().includes(search.toLowerCase()))
     : [];
 
+  const boardQuery = boardSearch.trim().toLowerCase();
+  const boardGames = allGames
+    .filter(g => g.category === 'board')
+    .filter(g => !boardQuery || g.name.toLowerCase().includes(boardQuery) || g.description.toLowerCase().includes(boardQuery))
+    .slice()
+    .sort((a, b) => a.name.localeCompare(b.name));
+
   const handleTabChange = (newTab: string) => {
     setTab(newTab);
     setSearchParams(newTab === 'brain' ? {} : { tab: newTab });
   };
 
-  const navigateToGame = (gameId: string, stage: number = 1) => {
-    navigate(`/play/${gameId}`, { state: { stage, fromTab: tab } });
+  const navigateToGame = (gameId: string, stage: number = 1, fromTabOverride?: string) => {
+    navigate(`/play/${gameId}`, { state: { stage, fromTab: fromTabOverride ?? tab } });
   };
 
   const navigateToMultiplayer = (gameId: string) => {
@@ -164,13 +195,17 @@ export function GameHub() {
   };
 
   const toggleFav = (id: string) => {
-    setFavorites(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      localStorage.setItem('nq_favorites', JSON.stringify([...next]));
-      return next;
-    });
+    const nextVal = !favorites.has(id);
+    setOptimisticFavs(prev => ({ ...prev, [id]: nextVal }));
+    if (player?.sessionToken) {
+      toggleFavoriteMutation({ sessionToken: player.sessionToken, gameId: id }).catch(() => {
+        setOptimisticFavs(prev => {
+          const copy = { ...prev };
+          delete copy[id];
+          return copy;
+        });
+      });
+    }
   };
 
   const currentTab = TABS.find(t => t.id === tab) || TABS[0];
@@ -224,7 +259,7 @@ export function GameHub() {
                 {favGames.map(g => (
                   <button
                     key={g.id}
-                    onClick={() => navigateToGame(g.id)}
+                    onClick={() => navigateToGame(g.id, 1, g.category === 'board' ? 'board' : g.category === 'breathe' ? 'breathe' : 'brain')}
                     className="bg-card hover:bg-card-hover rounded-xl p-3 text-center transition-all active:scale-95"
                   >
                     <GameArt gameId={g.id} emoji={g.emoji} size={40} className="mx-auto mb-1.5" />
@@ -274,17 +309,18 @@ export function GameHub() {
                     {style.label}
                   </span>
 
-                  {/* Bonus / favorite — top right (always visible on touch) */}
-                  {tier ? (
-                    <span className="absolute top-3 right-3 bg-warning/20 text-warning px-2.5 py-1 rounded-full text-[10px] font-bold border border-warning/30 animate-pulse">
-                      {tier.label}
-                    </span>
-                  ) : (
+                  {/* Bonus + favorite — top right (both accessible on bonus games too) */}
+                  <div className="absolute top-3 right-3 flex items-center gap-1">
+                    {tier && (
+                      <span className="bg-warning/20 text-warning px-2 py-0.5 rounded-full text-[10px] font-bold border border-warning/30 animate-pulse">
+                        {tier.label}
+                      </span>
+                    )}
                     <button
                       type="button"
                       onClick={() => toggleFav(g.id)}
                       aria-label={favorites.has(g.id) ? `Unfavorite ${g.name}` : `Favorite ${g.name}`}
-                      className="absolute top-3 right-3 p-1.5 rounded-lg hover:bg-white/5"
+                      className="p-1.5 rounded-lg hover:bg-white/5"
                     >
                       <Heart
                         size={14}
@@ -292,7 +328,7 @@ export function GameHub() {
                         fill={favorites.has(g.id) ? 'currentColor' : 'none'}
                       />
                     </button>
-                  )}
+                  </div>
 
                   <button
                     type="button"
@@ -378,31 +414,66 @@ export function GameHub() {
             </span>
             <span className="text-xs font-bold text-success">Open</span>
           </button>
+          <div className="px-4 pt-3 pb-0">
+            <div className="relative">
+              <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
+              <input
+                type="text"
+                placeholder="Search board games..."
+                value={boardSearch}
+                onChange={e => setBoardSearch(e.target.value)}
+                className="w-full bg-card rounded-xl pl-9 pr-9 py-2.5 text-sm text-text placeholder-text-muted outline-none focus:ring-1 ring-accent"
+              />
+              {boardSearch && (
+                <button
+                  type="button"
+                  onClick={() => setBoardSearch('')}
+                  aria-label="Clear board game search"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-text-muted hover:text-text"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+          </div>
           <div className="p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-            {allGames
-              .filter(g => g.category === 'board')
-              .slice()
-              .sort((a, b) => a.name.localeCompare(b.name))
-              .map(g => {
+            {boardGames.map(g => {
                 const { bonusMultiplier } = statsFor(g.id);
                 const bonusTierBadge = getBonusTier(bonusMultiplier);
-                const isMulti = (g.minPlayers ?? 1) >= 2;
+                const minP = g.minPlayers ?? 1;
+                const maxP = g.maxPlayers ?? minP;
+                const isMulti = minP >= 2;
+                const playerBadge = minP === maxP ? `${maxP}P` : `${minP}–${maxP}P`;
                 return (
                   <div
                     key={g.id}
                     className="bg-card rounded-3xl p-5 h-full flex flex-col items-center text-center border border-white/5 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_0_24px_rgba(240,168,58,0.18)] relative overflow-hidden"
                   >
-                    {/* Bonus badge top-right */}
-                    {bonusTierBadge && (
-                      <span className={`absolute top-3 right-3 text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-warning/20 border border-warning/30 ${bonusTierBadge.color} animate-pulse`}>
-                        {bonusTierBadge.label}
-                      </span>
-                    )}
+                    {/* Bonus + favorite top-right */}
+                    <div className="absolute top-3 right-3 flex items-center gap-1">
+                      {bonusTierBadge && (
+                        <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-warning/20 border border-warning/30 ${bonusTierBadge.color} animate-pulse`}>
+                          {bonusTierBadge.label}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => toggleFav(g.id)}
+                        aria-label={favorites.has(g.id) ? `Unfavorite ${g.name}` : `Favorite ${g.name}`}
+                        className="p-1 rounded-lg hover:bg-white/5"
+                      >
+                        <Heart
+                          size={13}
+                          className={favorites.has(g.id) ? 'text-danger' : 'text-text-muted'}
+                          fill={favorites.has(g.id) ? 'currentColor' : 'none'}
+                        />
+                      </button>
+                    </div>
 
                     {/* Multiplayer indicator top-left */}
                     {isMulti && (
                       <span className="absolute top-3 left-3 text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-accent/10 border border-accent/20 text-accent">
-                        2P
+                        {playerBadge}
                       </span>
                     )}
 
@@ -452,11 +523,9 @@ export function GameHub() {
                   </div>
                 );
               })}
-            {allGames.filter(g => g.category === 'board').length === 0 && (
-              <div className="col-span-2 text-center text-text-muted text-sm py-12">
-                <div className="text-5xl mb-4">🎲</div>
-                <h3 className="text-lg font-bold mb-2 text-text">Board Games</h3>
-                <p>Board games loading...</p>
+            {boardGames.length === 0 && (
+              <div className="col-span-2 md:col-span-3 lg:col-span-4 text-center text-text-muted text-sm py-10">
+                {boardSearch ? `No board games match "${boardSearch}"` : 'Board games loading...'}
               </div>
             )}
           </div>
@@ -546,48 +615,32 @@ function formatTime(seconds: number): string {
 
 const SLEEP_OPTIONS: (number | null)[] = [15, 30, 60, null];
 
-function NowPlayingBar({ audio }: { audio: ReturnType<typeof useAudioEngine> }) {
+function NowPlayingBar({ audio }: { audio: AudioContextValue }) {
   const [elapsed, setElapsed] = useState(0);
-  const [sleepSetting, setSleepSetting] = useState<number | null>(null);
-  const [sleepLeft, setSleepLeft] = useState<number | null>(null);
-  const sleepDeadlineRef = useRef<number | null>(null);
-  const sleepTimeoutRef = useRef<number | undefined>(undefined);
-  const stopRef = useRef(audio.stop);
-  useEffect(() => { stopRef.current = audio.stop; }, [audio.stop]);
+  const [sleepLeft, setSleepLeft] = useState<number | null>(() =>
+    audio.sleepDeadline ? Math.max(0, Math.ceil((audio.sleepDeadline - Date.now()) / 1000)) : null,
+  );
 
   useEffect(() => {
     setElapsed(0);
     const interval = setInterval(() => {
       setElapsed(prev => prev + 1);
-      if (sleepDeadlineRef.current) {
-        setSleepLeft(Math.max(0, Math.ceil((sleepDeadlineRef.current - Date.now()) / 1000)));
+      if (audio.sleepDeadline) {
+        setSleepLeft(Math.max(0, Math.ceil((audio.sleepDeadline - Date.now()) / 1000)));
+      } else {
+        setSleepLeft(null);
       }
     }, 1000);
     return () => clearInterval(interval);
-  }, [audio.currentTrack]);
-
-  useEffect(() => () => {
-    if (sleepTimeoutRef.current) clearTimeout(sleepTimeoutRef.current);
-  }, []);
+  }, [audio.currentTrack, audio.sleepDeadline]);
 
   const cycleSleep = () => {
-    const next = SLEEP_OPTIONS[(SLEEP_OPTIONS.indexOf(sleepSetting) + 1) % SLEEP_OPTIONS.length];
-    setSleepSetting(next);
-    if (sleepTimeoutRef.current) clearTimeout(sleepTimeoutRef.current);
-    if (next === null) {
-      sleepDeadlineRef.current = null;
-      setSleepLeft(null);
-    } else {
-      sleepDeadlineRef.current = Date.now() + next * 60000;
-      setSleepLeft(next * 60);
-      sleepTimeoutRef.current = window.setTimeout(() => {
-        stopRef.current();
-        sleepDeadlineRef.current = null;
-        setSleepSetting(null);
-        setSleepLeft(null);
-      }, next * 60000);
-    }
+    const next = SLEEP_OPTIONS[(SLEEP_OPTIONS.indexOf(audio.sleepSetting) + 1) % SLEEP_OPTIONS.length];
+    audio.setSleepMinutes(next);
+    setSleepLeft(next === null ? null : next * 60);
   };
+
+  const sleepSetting = audio.sleepSetting;
 
   const track = TRACKS.find(t => t.id === audio.currentTrack);
   const ts = TRACK_TYPE_STYLES[track?.type ?? 'focus'];
@@ -648,7 +701,7 @@ function NowPlayingBar({ audio }: { audio: ReturnType<typeof useAudioEngine> }) 
   );
 }
 
-function TracksPanel({ audio }: { audio: ReturnType<typeof useAudioEngine> }) {
+function TracksPanel({ audio }: { audio: AudioContextValue }) {
   const [filter, setFilter] = useState<string>('all');
   const types = ['all', 'lofi', 'focus', 'nature', 'meditation'];
   const filtered = TRACKS.filter(t => filter === 'all' || t.type === filter);

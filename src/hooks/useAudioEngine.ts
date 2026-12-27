@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState, useEffect } from 'react';
 
-interface TrackConfig {
+export interface TrackConfig {
   type: 'lofi' | 'focus' | 'nature' | 'meditation';
   bpm?: number;
 }
@@ -8,13 +8,18 @@ interface TrackConfig {
 function readStoredVolume(): number {
   try {
     const v = Number(localStorage.getItem('nq_volume'));
-    return Number.isFinite(v) && v > 0 ? Math.min(v, 1) : 0.8;
-  } catch { return 0.8; }
+    return Number.isFinite(v) && v >= 0 ? Math.min(v, 1) : 0.8;
+  } catch {
+    return 0.8;
+  }
 }
 
 export function useAudioEngine() {
   const ctxRef = useRef<AudioContext | null>(null);
   const nodesRef = useRef<{ stop: () => void }[]>([]);
+  // Incremented on every play/stop so an earlier async play() that resumes
+  // after a newer play() or stop() never leaks overlapping audio.
+  const playSeqRef = useRef(0);
   // Master gain sits between every source and the destination so volume
   // applies to whichever generator is running.
   const masterRef = useRef<GainNode | null>(null);
@@ -22,6 +27,11 @@ export function useAudioEngine() {
   const volumeRef = useRef<number>(volume);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTrack, setCurrentTrack] = useState<string | null>(null);
+
+  // Sleep timer lives with the engine so navigating away from Tracks doesn't cancel it.
+  const [sleepSetting, setSleepSetting] = useState<number | null>(null);
+  const [sleepDeadline, setSleepDeadline] = useState<number | null>(null);
+  const sleepTimeoutRef = useRef<number | undefined>(undefined);
 
   const getCtx = useCallback(async (): Promise<AudioContext> => {
     if (!ctxRef.current) {
@@ -49,20 +59,58 @@ export function useAudioEngine() {
     }
   }, []);
 
-  const stopAll = useCallback(() => {
-    nodesRef.current.forEach(n => n.stop());
-    nodesRef.current = [];
-    setIsPlaying(false);
-    setCurrentTrack(null);
+  const clearSleepTimer = useCallback(() => {
+    if (sleepTimeoutRef.current !== undefined) {
+      clearTimeout(sleepTimeoutRef.current);
+      sleepTimeoutRef.current = undefined;
+    }
+    setSleepSetting(null);
+    setSleepDeadline(null);
   }, []);
 
-  // Lo-fi beat: detuned chords + vinyl crackle + slow hi-hat
-  const playLofi = useCallback(async (bpm = 75) => {
-    const ctx = await getCtx();
-    const beatLen = 60 / bpm;
-    const nodes: { stop: () => void }[] = [];
+  const stopAll = useCallback(() => {
+    playSeqRef.current += 1;
+    nodesRef.current.forEach(n => {
+      try { n.stop(); } catch { /* already stopped */ }
+    });
+    nodesRef.current = [];
+    clearSleepTimer();
+    setIsPlaying(false);
+    setCurrentTrack(null);
+  }, [clearSleepTimer]);
 
-    // Chord pad (jazzy 7th chord)
+  const setSleepMinutes = useCallback((minutes: number | null) => {
+    if (sleepTimeoutRef.current !== undefined) {
+      clearTimeout(sleepTimeoutRef.current);
+      sleepTimeoutRef.current = undefined;
+    }
+    setSleepSetting(minutes);
+    if (minutes === null) {
+      setSleepDeadline(null);
+    } else {
+      setSleepDeadline(Date.now() + minutes * 60_000);
+      sleepTimeoutRef.current = window.setTimeout(() => {
+        stopAll();
+      }, minutes * 60_000);
+    }
+  }, [stopAll]);
+
+  // Lo-fi beat: detuned chords + vinyl crackle + slow hi-hat
+  const playLofi = useCallback(async (seq: number, bpm = 75) => {
+    const ctx = await getCtx();
+    if (playSeqRef.current !== seq) return [];
+    const beatLen = 60 / bpm;
+    const timers = new Set<number>();
+    let running = true;
+
+    const schedule = (fn: () => void, ms: number) => {
+      const id = window.setTimeout(() => {
+        timers.delete(id);
+        fn();
+      }, ms);
+      timers.add(id);
+    };
+
     const chords = [
       [261.6, 329.6, 392.0, 493.9], // Cmaj7
       [293.7, 370.0, 440.0, 523.3], // Dm7
@@ -71,7 +119,6 @@ export function useAudioEngine() {
     ];
 
     let chordIdx = 0;
-    let running = true;
 
     const playChord = () => {
       if (!running) return;
@@ -93,10 +140,9 @@ export function useAudioEngine() {
         osc.start();
         osc.stop(ctx.currentTime + beatLen * 4);
       });
-      setTimeout(playChord, beatLen * 4000);
+      schedule(playChord, beatLen * 4000);
     };
 
-    // Vinyl crackle (noise burst)
     const playCrackle = () => {
       if (!running) return;
       const bufferSize = ctx.sampleRate * 0.05;
@@ -116,10 +162,9 @@ export function useAudioEngine() {
       filter.connect(gain);
       gain.connect(out());
       source.start();
-      setTimeout(playCrackle, 100 + Math.random() * 300);
+      schedule(playCrackle, 100 + Math.random() * 300);
     };
 
-    // Hi-hat
     const playHihat = () => {
       if (!running) return;
       const bufferSize = ctx.sampleRate * 0.05;
@@ -140,10 +185,9 @@ export function useAudioEngine() {
       filter.connect(gain);
       gain.connect(out());
       source.start();
-      setTimeout(playHihat, beatLen * 2000);
+      schedule(playHihat, beatLen * 2000);
     };
 
-    // Kick
     const playKick = () => {
       if (!running) return;
       const osc = ctx.createOscillator();
@@ -157,22 +201,28 @@ export function useAudioEngine() {
       gain.connect(out());
       osc.start();
       osc.stop(ctx.currentTime + 0.2);
-      setTimeout(playKick, beatLen * 4000);
+      schedule(playKick, beatLen * 4000);
     };
 
     playChord();
     playCrackle();
     playHihat();
-    setTimeout(playKick, beatLen * 2000);
+    schedule(playKick, beatLen * 2000);
 
-    nodes.push({ stop: () => { running = false; } });
-    return nodes;
+    return [{
+      stop: () => {
+        running = false;
+        timers.forEach(id => clearTimeout(id));
+        timers.clear();
+      },
+    }];
   }, [getCtx, out]);
 
   // Focus: slow evolving pad
-  const playFocus = useCallback(async () => {
+  const playFocus = useCallback(async (seq: number) => {
     const ctx = await getCtx();
-    const nodes: { stop: () => void }[] = [];
+    if (playSeqRef.current !== seq) return [];
+    const timers = new Set<number>();
     let running = true;
 
     const notes = [220, 277.2, 329.6, 440, 554.4]; // A minor pentatonic
@@ -198,19 +248,27 @@ export function useAudioEngine() {
       gain.connect(out());
       osc.start();
       osc.stop(ctx.currentTime + 6);
-      setTimeout(playPad, 4000);
+      const id = window.setTimeout(() => {
+        timers.delete(id);
+        playPad();
+      }, 4000);
+      timers.add(id);
     };
 
     playPad();
-    nodes.push({ stop: () => { running = false; } });
-    return nodes;
+    return [{
+      stop: () => {
+        running = false;
+        timers.forEach(id => clearTimeout(id));
+        timers.clear();
+      },
+    }];
   }, [getCtx, out]);
 
   // Nature: filtered noise (rain/wind)
-  const playNature = useCallback(async () => {
+  const playNature = useCallback(async (seq: number) => {
     const ctx = await getCtx();
-    const nodes: { stop: () => void }[] = [];
-    let running = true;
+    if (playSeqRef.current !== seq) return [];
 
     const bufferSize = ctx.sampleRate * 2;
     const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
@@ -245,19 +303,26 @@ export function useAudioEngine() {
     gain.connect(out());
     source.start();
 
-    nodes.push({ stop: () => { running = false; source.stop(); lfo.stop(); } });
-    return nodes;
+    return [{ stop: () => { source.stop(); lfo.stop(); } }];
   }, [getCtx, out]);
 
   // Meditation: slow breathing guide tones
-  const playMeditation = useCallback(async () => {
+  const playMeditation = useCallback(async (seq: number) => {
     const ctx = await getCtx();
-    const nodes: { stop: () => void }[] = [];
+    if (playSeqRef.current !== seq) return [];
+    const timers = new Set<number>();
     let running = true;
+
+    const schedule = (fn: () => void, ms: number) => {
+      const id = window.setTimeout(() => {
+        timers.delete(id);
+        fn();
+      }, ms);
+      timers.add(id);
+    };
 
     const breathCycle = () => {
       if (!running) return;
-      // Inhale (4s)
       const osc1 = ctx.createOscillator();
       const gain1 = ctx.createGain();
       osc1.type = 'sine';
@@ -270,8 +335,7 @@ export function useAudioEngine() {
       osc1.start();
       osc1.stop(ctx.currentTime + 8);
 
-      // Exhale (4s) starts after inhale
-      setTimeout(() => {
+      schedule(() => {
         if (!running) return;
         const osc2 = ctx.createOscillator();
         const gain2 = ctx.createGain();
@@ -286,22 +350,32 @@ export function useAudioEngine() {
         osc2.stop(ctx.currentTime + 8);
       }, 4000);
 
-      setTimeout(breathCycle, 12000);
+      schedule(breathCycle, 12000);
     };
 
     breathCycle();
-    nodes.push({ stop: () => { running = false; } });
-    return nodes;
+    return [{
+      stop: () => {
+        running = false;
+        timers.forEach(id => clearTimeout(id));
+        timers.clear();
+      },
+    }];
   }, [getCtx, out]);
 
   const play = useCallback(async (trackId: string, config: TrackConfig) => {
     stopAll();
+    const seq = ++playSeqRef.current;
     let nodes: { stop: () => void }[] = [];
     switch (config.type) {
-      case 'lofi': nodes = await playLofi(config.bpm); break;
-      case 'focus': nodes = await playFocus(); break;
-      case 'nature': nodes = await playNature(); break;
-      case 'meditation': nodes = await playMeditation(); break;
+      case 'lofi': nodes = await playLofi(seq, config.bpm); break;
+      case 'focus': nodes = await playFocus(seq); break;
+      case 'nature': nodes = await playNature(seq); break;
+      case 'meditation': nodes = await playMeditation(seq); break;
+    }
+    if (playSeqRef.current !== seq) {
+      nodes.forEach(n => { try { n.stop(); } catch { /* ignore */ } });
+      return;
     }
     nodesRef.current = nodes;
     setIsPlaying(true);
@@ -333,5 +407,16 @@ export function useAudioEngine() {
   // Cleanup on unmount
   useEffect(() => () => stopAll(), [stopAll]);
 
-  return { isPlaying, currentTrack, play, stop: stopAll, toggle, volume, setVolume };
+  return {
+    isPlaying,
+    currentTrack,
+    play,
+    stop: stopAll,
+    toggle,
+    volume,
+    setVolume,
+    sleepSetting,
+    sleepDeadline,
+    setSleepMinutes,
+  };
 }

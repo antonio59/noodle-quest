@@ -6,6 +6,7 @@ interface Player {
   id: string;
   name: string;
   avatar: string;
+  kidMode?: boolean;
   status?: 'pending' | 'approved' | 'rejected';
   createdAt: number;
   lastActive: number;
@@ -171,6 +172,30 @@ export function Admin() {
       }
     } catch {
       setError('Action failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleToggleKidMode = async (playerId: string, nextKidMode: boolean) => {
+    setLoading(true);
+    setMessage('');
+    setError('');
+    try {
+      const res = await fetch(`${CONVEX_URL}/api/mutation`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Convex-Client': 'npm-1.33.1' },
+        body: JSON.stringify({ path: 'auth:adminSetKidMode', format: 'convex_encoded_json', args: [{ playerId, kidMode: nextKidMode, adminSecret: secret }] }),
+      });
+      const data = await res.json();
+      if (data.value?.error) {
+        setError(data.value.error);
+      } else if (data.value?.success) {
+        setMessage(nextKidMode ? 'Kid mode turned on' : 'Kid mode turned off');
+        await fetchPlayers();
+      }
+    } catch {
+      setError('Failed to update Kid mode');
     } finally {
       setLoading(false);
     }
@@ -357,35 +382,52 @@ export function Admin() {
               const isSelected = selectedForMerge.includes(p.id);
               const detail = details[p.id];
               return (
-                <button
+                <div
                   key={p.id}
-                  type="button"
-                  onClick={() => toggleMergeSelection(p.id)}
-                  aria-pressed={isSelected}
-                  className={`w-full flex items-center gap-3 p-3 rounded-xl cursor-pointer transition-colors text-left ${
+                  className={`w-full flex items-center gap-2 p-2 rounded-xl transition-colors ${
                     isSelected ? 'bg-accent/20 ring-1 ring-accent' : 'bg-surface hover:bg-card-hover'
                   }`}
                 >
-                  <span className="text-2xl">{p.avatar}</span>
-                  <div className="flex-1 min-w-0">
-                    <p className="font-bold text-text truncate">{p.name}</p>
-                    {detail ? (
-                      <p className="text-xs text-text-muted">
-                        Progress: {detail.progressCount} · Scores: {detail.scoresCount} · Challenges: {detail.challengesSent + detail.challengesReceived}
-                      </p>
-                    ) : (
-                      <p className="text-xs text-text-muted">Tap to load details</p>
+                  <button
+                    type="button"
+                    onClick={() => toggleMergeSelection(p.id)}
+                    aria-pressed={isSelected}
+                    className="flex-1 flex items-center gap-3 p-1 text-left min-w-0"
+                  >
+                    <span className="text-2xl">{p.avatar}</span>
+                    <div className="flex-1 min-w-0">
+                      <p className="font-bold text-text truncate">{p.name}</p>
+                      {detail ? (
+                        <p className="text-xs text-text-muted">
+                          Progress: {detail.progressCount} · Scores: {detail.scoresCount} · Challenges: {detail.challengesSent + detail.challengesReceived}
+                        </p>
+                      ) : (
+                        <p className="text-xs text-text-muted">Tap to load details</p>
+                      )}
+                    </div>
+                    {p.status === 'rejected' && (
+                      <span className="text-danger font-bold text-xs uppercase tracking-wide">Rejected</span>
                     )}
-                  </div>
-                  {p.status === 'rejected' && (
-                    <span className="text-danger font-bold text-xs uppercase tracking-wide">Rejected</span>
-                  )}
-                  {isSelected && (
-                    <span className="text-accent font-bold text-sm">
-                      {selectedForMerge.indexOf(p.id) === 0 ? 'Source' : 'Target'}
-                    </span>
-                  )}
-                </button>
+                    {isSelected && (
+                      <span className="text-accent font-bold text-sm">
+                        {selectedForMerge.indexOf(p.id) === 0 ? 'Source' : 'Target'}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => handleToggleKidMode(p.id, !p.kidMode)}
+                    className={`text-xs font-bold px-2.5 py-1.5 rounded-lg border transition-colors flex-shrink-0 ${
+                      p.kidMode
+                        ? 'bg-accent/15 text-accent border-accent/30 hover:bg-accent/25'
+                        : 'bg-card text-text-muted border-white/10 hover:text-text'
+                    }`}
+                    title={p.kidMode ? 'Turn off Kid mode' : 'Turn on Kid mode'}
+                  >
+                    {p.kidMode ? 'Kid: ON' : 'Kid: OFF'}
+                  </button>
+                </div>
               );
             })}
           </div>

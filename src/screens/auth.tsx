@@ -171,7 +171,8 @@ export function Auth() {
 
   if (showSignup) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-6 bg-gradient-to-br from-bg via-surface to-bg">
+      <div className="h-full overflow-y-auto bg-gradient-to-br from-bg via-surface to-bg">
+        <div className="min-h-full flex flex-col items-center justify-center p-6">
         <div className="bg-card rounded-3xl shadow-2xl p-8 w-full max-w-sm">
           <div className="flex items-center justify-between mb-6">
             <button onClick={() => { setShowSignup(false); setError(''); }} className="text-text-muted hover:text-text p-2 -ml-2">
@@ -249,13 +250,15 @@ export function Auth() {
             </button>
           </div>
         </div>
+        </div>
       </div>
     );
   }
 
   if (selectedProfile) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-6 bg-gradient-to-br from-bg via-surface to-bg">
+      <div className="h-full overflow-y-auto bg-gradient-to-br from-bg via-surface to-bg">
+        <div className="min-h-full flex flex-col items-center justify-center p-6">
         <div className="bg-card rounded-3xl shadow-2xl p-8 w-full max-w-sm">
           <div className="flex items-center justify-between mb-8">
             <button onClick={handleBack} className="text-text-muted hover:text-text">
@@ -314,6 +317,7 @@ export function Auth() {
           <p className="text-center text-text-muted text-xs mt-4">
             Forgot your passcode? Ask whoever set it up for help.
           </p>
+        </div>
         </div>
       </div>
     );

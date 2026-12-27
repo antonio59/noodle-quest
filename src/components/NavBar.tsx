@@ -8,8 +8,11 @@ import { useAuth } from '@/contexts/AuthContext';
 const CHAT_READ_KEY = 'nq_chat_read';
 
 /** Newest chat activity vs. the locally stored last-read time. */
-function useChatUnread(onChatScreen: boolean): boolean {
-  const latest = useQuery(api.feed.getLatestChatTime, {});
+function useChatUnread(onChatScreen: boolean, sessionToken: string | undefined, kidMode: boolean): boolean {
+  const latest = useQuery(
+    api.feed.getLatestChatTime,
+    sessionToken && !kidMode ? { sessionToken } : 'skip',
+  );
   const [lastRead, setLastRead] = useState<number>(() => Number(localStorage.getItem(CHAT_READ_KEY) ?? 0));
 
   useEffect(() => {
@@ -18,7 +21,7 @@ function useChatUnread(onChatScreen: boolean): boolean {
     return () => window.removeEventListener('nq-chat-read', refresh);
   }, []);
 
-  return !onChatScreen && typeof latest === 'number' && latest > lastRead;
+  return !kidMode && !onChatScreen && typeof latest === 'number' && latest > lastRead;
 }
 
 type Tab =
@@ -29,8 +32,8 @@ export function NavBar() {
   const navigate = useNavigate();
   const location = useLocation();
   const { player } = useAuth();
-  const chatUnread = useChatUnread(location.pathname === '/chat');
   const kidMode = !!player?.kidMode;
+  const chatUnread = useChatUnread(location.pathname === '/chat', player?.sessionToken, kidMode);
 
   const firstName = (player?.name ?? '').split(/\s+/)[0] || 'You';
 
