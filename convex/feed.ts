@@ -132,6 +132,7 @@ export const getFeed = query({
 
 const mapPost = (p: any) => ({
   id: p._id,
+  authorId: p.authorId,
   authorName: p.authorName,
   authorAvatar: p.authorAvatar,
   type: p.type,
@@ -148,22 +149,25 @@ const mapPost = (p: any) => ({
   replyToType: p.replyToType,
 });
 
+const CHAT_POST_TYPES = ["chat", "gif", "gif_url", "sticker"] as const;
+
 export const getChatMessages = query({
   args: { limit: v.optional(v.number()), sessionToken: v.string() },
   handler: async (ctx, args) => {
-    const limit = args.limit ?? 100;
+    const limit = Math.min(Math.max(1, args.limit ?? 100), 100);
     const viewer = await playerFromSession(ctx, args.sessionToken);
-    if (!viewer) return [];
+    if (!viewer || viewer.kidMode) return [];
     // Hide chat history that predates the viewer's join time.
     const since = viewer.createdAt;
-    // Fetch chat, gif, and gif_url posts separately via the type+time index
-    const [chats, gifs, gifUrls] = await Promise.all([
-      ctx.db.query("feed").withIndex("by_type_time", q => q.eq("type", "chat")).order("desc").take(limit),
-      ctx.db.query("feed").withIndex("by_type_time", q => q.eq("type", "gif")).order("desc").take(20),
-      ctx.db.query("feed").withIndex("by_type_time", q => q.eq("type", "gif_url")).order("desc").take(20),
-    ]);
+    // Fetch each chat-style type up to `limit` so heavy GIF threads don't drop older GIFs.
+    const buckets = await Promise.all(
+      CHAT_POST_TYPES.map(type =>
+        ctx.db.query("feed").withIndex("by_type_time", q => q.eq("type", type)).order("desc").take(limit),
+      ),
+    );
     // Merge, drop anything older than the viewer joined, sort desc, cap to limit
-    const visible = [...chats, ...gifs, ...gifUrls]
+    const visible = buckets
+      .flat()
       .filter(p => p.createdAt >= since)
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, limit);
@@ -191,12 +195,23 @@ export const getChatMessages = query({
 // Newest chat-style post timestamp — powers the unread dot in the nav
 // without subscribing the whole message list.
 export const getLatestChatTime = query({
-  args: {},
-  handler: async (ctx) => {
+  args: { sessionToken: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const viewer = args.sessionToken ? await playerFromSession(ctx, args.sessionToken) : null;
+    if (args.sessionToken && (!viewer || viewer.kidMode)) return 0;
+    const since = viewer?.createdAt ?? 0;
+
     let latest = 0;
-    for (const type of ["chat", "gif", "gif_url"]) {
-      const post = await ctx.db.query("feed").withIndex("by_type_time", q => q.eq("type", type)).order("desc").first();
-      if (post && post.createdAt > latest) latest = post.createdAt;
+    for (const type of CHAT_POST_TYPES) {
+      const recent = await ctx.db
+        .query("feed")
+        .withIndex("by_type_time", q => q.eq("type", type))
+        .order("desc")
+        .take(20);
+      const match = recent.find(p =>
+        p.createdAt >= since && (!viewer || p.authorId !== viewer._id),
+      );
+      if (match && match.createdAt > latest) latest = match.createdAt;
     }
     return latest;
   },
@@ -226,12 +241,18 @@ export const toggleReaction = mutation({
   handler: async (ctx, args) => {
     const player = await playerFromSession(ctx, args.sessionToken);
     if (!player) return { error: "Not signed in." };
+    if (player.kidMode) return { error: "Chat is switched off in kid mode." };
+    const emoji = args.emoji.trim();
+    if (!emoji || emoji.length > 16) return { error: "Invalid reaction." };
+
+    const post = await ctx.db.get(args.postId);
+    if (!post) return { error: "Message not found." };
 
     const existing = await ctx.db
       .query("reactions")
       .withIndex("by_post_player", q => q.eq("postId", args.postId).eq("playerId", player._id))
       .collect();
-    const match = existing.find(r => r.emoji === args.emoji);
+    const match = existing.find(r => r.emoji === emoji);
     if (match) {
       await ctx.db.delete(match._id);
       return { removed: true };
@@ -240,9 +261,35 @@ export const toggleReaction = mutation({
       postId: args.postId,
       playerId: player._id,
       playerName: player.name,
-      emoji: args.emoji,
+      emoji,
       createdAt: Date.now(),
     });
     return { added: true };
+  },
+});
+
+export const deletePost = mutation({
+  args: {
+    sessionToken: v.string(),
+    postId: v.id("feed"),
+  },
+  handler: async (ctx, args) => {
+    const player = await playerFromSession(ctx, args.sessionToken);
+    if (!player) return { error: "Not signed in." };
+    const post = await ctx.db.get(args.postId);
+    if (!post) return { error: "Message not found." };
+    if (post.authorId !== player._id) return { error: "You can only delete your own messages." };
+    if (!(CHAT_POST_TYPES as readonly string[]).includes(post.type)) {
+      return { error: "Only chat messages can be deleted." };
+    }
+    const reactions = await ctx.db
+      .query("reactions")
+      .withIndex("by_post", q => q.eq("postId", args.postId))
+      .collect();
+    for (const r of reactions) {
+      await ctx.db.delete(r._id);
+    }
+    await ctx.db.delete(args.postId);
+    return { deleted: true };
   },
 });

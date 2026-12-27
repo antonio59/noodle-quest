@@ -111,7 +111,7 @@ export const signUp = mutation({
 export const logIn = mutation({
   args: { name: v.string(), pin: v.string() },
   handler: async (ctx, args) => {
-    const player = await ctx.db.query("players").withIndex("by_name", q => q.eq("name", args.name.trim())).unique();
+    const player = await findPlayerByName(ctx, args.name.trim());
     if (!player) return { error: "No player found." };
     if (player.status === "pending") {
       return { error: "Almost there — the site owner still needs to approve your account." };
@@ -182,6 +182,21 @@ export const logOut = mutation({
   },
 });
 
+export const getSessionPlayer = query({
+  args: { sessionToken: v.string() },
+  handler: async (ctx, args) => {
+    const player = await playerFromSession(ctx, args.sessionToken);
+    if (!player) return null;
+    return {
+      playerId: player._id,
+      name: player.name,
+      avatar: player.avatar,
+      kidMode: player.kidMode ?? false,
+      theme: player.theme ?? "dark",
+    };
+  },
+});
+
 export const getPlayer = query({
   args: { playerId: v.id("players") },
   handler: async (ctx, args) => {
@@ -200,9 +215,9 @@ export const searchPlayers = query({
     const matches = await ctx.db
       .query("players")
       .withSearchIndex("search_name", q => q.search("name", args.query))
-      .take(11);
+      .take(15);
     return matches
-      .filter(p => p._id !== me._id)
+      .filter(p => p._id !== me._id && (p.status === undefined || p.status === "approved"))
       .slice(0, 10)
       .map(p => ({ id: p._id, name: p.name, avatar: p.avatar }));
   },
@@ -239,12 +254,55 @@ export const updatePrefs = mutation({
     sessionToken: v.string(),
     kidMode: v.optional(v.boolean()),
     theme: v.optional(v.union(v.literal("dark"), v.literal("light"))),
+    guardianName: v.optional(v.string()),
+    guardianPin: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const player = await playerFromSession(ctx, args.sessionToken);
     if (!player) return { error: "Not signed in." };
     const patch: { kidMode?: boolean; theme?: "dark" | "light" } = {};
-    if (args.kidMode !== undefined) patch.kidMode = args.kidMode;
+    if (args.kidMode !== undefined) {
+      // Turning kid mode OFF requires another adult/non-kid family member's PIN
+      // (unless no other non-kid account exists, in which case the player's own
+      // PIN works so a solo setup can never lock itself out).
+      if (player.kidMode && args.kidMode === false) {
+        const allApproved = (await ctx.db.query("players").collect())
+          .filter(p => p.status === undefined || p.status === "approved");
+        const otherAdults = allApproved.filter(p => p._id !== player._id && !p.kidMode);
+        if (!args.guardianName || !args.guardianPin) {
+          return { error: "Ask a parent or adult player to enter their passcode to turn off Kid mode." };
+        }
+        const guardian = await findPlayerByName(ctx, args.guardianName.trim());
+        if (!guardian || (guardian.status && guardian.status !== "approved")) {
+          return { error: "Parent account not found." };
+        }
+        if (otherAdults.length > 0 && (guardian._id === player._id || guardian.kidMode)) {
+          return { error: "Pick an adult account (not in Kid mode) to unlock." };
+        }
+        const now = Date.now();
+        if (guardian.lockedUntil && guardian.lockedUntil > now) {
+          const minutes = Math.ceil((guardian.lockedUntil - now) / 60_000);
+          return { error: `Too many tries. Locked for ${minutes} more minute${minutes === 1 ? "" : "s"}.` };
+        }
+        let valid = false;
+        if (guardian.pinHash && guardian.pinSalt) {
+          valid = await verifyPin(args.guardianPin, guardian.pinSalt, guardian.pinHash);
+        } else if (guardian.pin !== undefined) {
+          valid = guardian.pin === args.guardianPin;
+        }
+        if (!valid) {
+          const failedAttempts = (guardian.failedAttempts ?? 0) + 1;
+          if (failedAttempts >= MAX_LOGIN_ATTEMPTS) {
+            await ctx.db.patch(guardian._id, { failedAttempts: 0, lockedUntil: now + LOCKOUT_MS });
+            return { error: "Too many tries. Locked for 5 minutes." };
+          }
+          await ctx.db.patch(guardian._id, { failedAttempts });
+          return { error: "Wrong passcode!" };
+        }
+        await ctx.db.patch(guardian._id, { failedAttempts: 0, lockedUntil: undefined });
+      }
+      patch.kidMode = args.kidMode;
+    }
     if (args.theme !== undefined) patch.theme = args.theme;
     if (Object.keys(patch).length === 0) return { error: "Nothing to update." };
     await ctx.db.patch(player._id, patch);
@@ -272,7 +330,30 @@ export const adminGetAllPlayers = query({
     const auth = await assertAdminSecret(ctx, args.adminSecret);
     if (auth.ok === false) return { error: auth.error };
     const players = await ctx.db.query("players").collect();
-    return { players: players.map(p => ({ id: p._id, name: p.name, avatar: p.avatar, status: p.status ?? "approved", createdAt: p.createdAt, lastActive: p.lastActive })) };
+    return {
+      players: players.map(p => ({
+        id: p._id,
+        name: p.name,
+        avatar: p.avatar,
+        kidMode: p.kidMode ?? false,
+        status: p.status ?? "approved",
+        createdAt: p.createdAt,
+        lastActive: p.lastActive,
+      })),
+    };
+  },
+});
+
+// Admin: toggle kidMode for any player directly.
+export const adminSetKidMode = mutation({
+  args: { playerId: v.id("players"), kidMode: v.boolean(), adminSecret: v.string() },
+  handler: async (ctx, args) => {
+    const auth = await assertAdminSecret(ctx, args.adminSecret);
+    if (auth.ok === false) return { error: auth.error };
+    const player = await ctx.db.get(args.playerId);
+    if (!player) return { error: "Player not found" };
+    await ctx.db.patch(args.playerId, { kidMode: args.kidMode });
+    return { success: true, kidMode: args.kidMode };
   },
 });
 
@@ -403,14 +484,29 @@ export const adminMergePlayers = mutation({
       }
     }
 
-    // 8. Reassign multiplayer sessions
+    // 8. Reassign multiplayer sessions (both legacy fields and N-player roster)
     const sessions = await ctx.db.query("multiplayer_sessions").collect();
     for (const sess of sessions) {
+      const patch: Record<string, unknown> = {};
       if (sess.player1Id === args.sourceId) {
-        await ctx.db.patch(sess._id, { player1Id: args.targetId, player1Name: target.name, player1Avatar: target.avatar });
+        patch.player1Id = args.targetId;
+        patch.player1Name = target.name;
+        patch.player1Avatar = target.avatar;
       }
       if (sess.player2Id === args.sourceId) {
-        await ctx.db.patch(sess._id, { player2Id: args.targetId, player2Name: target.name, player2Avatar: target.avatar });
+        patch.player2Id = args.targetId;
+        patch.player2Name = target.name;
+        patch.player2Avatar = target.avatar;
+      }
+      if (sess.players && sess.players.some(seat => seat.id === args.sourceId)) {
+        patch.players = sess.players.map(seat =>
+          seat.id === args.sourceId
+            ? { ...seat, id: args.targetId, name: target.name, avatar: target.avatar }
+            : seat,
+        );
+      }
+      if (Object.keys(patch).length > 0) {
+        await ctx.db.patch(sess._id, patch);
       }
     }
 
@@ -419,6 +515,68 @@ export const adminMergePlayers = mutation({
     for (const r of reports) {
       if (r.playerId === args.sourceId) {
         await ctx.db.patch(r._id, { playerId: args.targetId, playerName: target.name });
+      }
+    }
+
+    // 10. Reassign reactions (dedupe by postId + emoji)
+    const reactions = await ctx.db.query("reactions").collect();
+    const targetReactionKeys = new Set(
+      reactions
+        .filter(r => r.playerId === args.targetId)
+        .map(r => `${r.postId}:${r.emoji}`),
+    );
+    for (const r of reactions) {
+      if (r.playerId !== args.sourceId) continue;
+      const key = `${r.postId}:${r.emoji}`;
+      if (targetReactionKeys.has(key)) {
+        await ctx.db.delete(r._id);
+      } else {
+        targetReactionKeys.add(key);
+        await ctx.db.patch(r._id, { playerId: args.targetId, playerName: target.name });
+      }
+    }
+
+    // 11. Reassign family puzzles
+    const familyPuzzles = await ctx.db.query("family_puzzles").collect();
+    for (const fp of familyPuzzles) {
+      if (fp.createdBy === args.sourceId) {
+        await ctx.db.patch(fp._id, {
+          createdBy: args.targetId,
+          creatorName: target.name,
+          creatorAvatar: target.avatar,
+        });
+      }
+    }
+
+    // 12. Reassign puzzle times (keep best/lowest seconds per puzzleKey)
+    const puzzleTimes = await ctx.db.query("puzzle_times").collect();
+    const targetTimesByKey = new Map(
+      puzzleTimes
+        .filter(pt => pt.playerId === args.targetId)
+        .map(pt => [pt.puzzleKey, pt]),
+    );
+    for (const pt of puzzleTimes) {
+      if (pt.playerId !== args.sourceId) continue;
+      const existing = targetTimesByKey.get(pt.puzzleKey);
+      if (existing) {
+        if (pt.seconds < existing.seconds) {
+          await ctx.db.patch(existing._id, { seconds: pt.seconds, completedAt: pt.completedAt });
+        }
+        await ctx.db.delete(pt._id);
+      } else {
+        await ctx.db.patch(pt._id, {
+          playerId: args.targetId,
+          playerName: target.name,
+          playerAvatar: target.avatar,
+        });
+      }
+    }
+
+    // 13. Reassign game requests
+    const gameRequests = await ctx.db.query("game_requests").collect();
+    for (const gr of gameRequests) {
+      if (gr.playerId === args.sourceId) {
+        await ctx.db.patch(gr._id, { playerId: args.targetId, playerName: target.name });
       }
     }
 

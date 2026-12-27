@@ -22,7 +22,10 @@ export const saveScore = mutation({
       await ctx.db.insert("progress", { playerId, gameId: args.gameId, stage: args.stage, highScore: args.score, starsEarned: args.stars, timesPlayed: 1, lastPlayed: Date.now() });
     }
     if (args.score > 0) {
-      await ctx.db.insert("feed", { authorId: playerId, authorName: player.name, authorAvatar: player.avatar, type: "score", content: `${"⭐".repeat(Math.min(args.stars, 3))} on ${args.gameId}!`, gameId: args.gameId, stage: args.stage, stars: args.stars, createdAt: Date.now() });
+      const content = args.stars > 0
+        ? `${"⭐".repeat(Math.min(args.stars, 3))} on ${args.gameId}!`
+        : `played ${args.gameId}!`;
+      await ctx.db.insert("feed", { authorId: playerId, authorName: player.name, authorAvatar: player.avatar, type: "score", content, gameId: args.gameId, stage: args.stage, stars: args.stars, createdAt: Date.now() });
     }
     return { ok: true };
   },
@@ -152,6 +155,43 @@ export const getLeaderboard = query({
           .slice(0, 5);
         return { playerId: id, playerName: p.name, avatar: p.avatar, totalStars: p.totalStars, totalScore: p.totalScore, gamesPlayed: p.games.size, topGames };
       })
-      .sort((a, b) => b.totalStars - a.totalStars);
+      .sort((a, b) => b.totalStars - a.totalStars || b.totalScore - a.totalScore);
+  },
+});
+
+export const getFavorites = query({
+  args: { sessionToken: v.string() },
+  handler: async (ctx, args) => {
+    const player = await playerFromSession(ctx, args.sessionToken);
+    if (!player) return [];
+    const favs = await ctx.db
+      .query("favorites")
+      .withIndex("by_player", q => q.eq("playerId", player._id))
+      .collect();
+    return favs.map(f => f.gameId);
+  },
+});
+
+export const toggleFavorite = mutation({
+  args: { sessionToken: v.string(), gameId: v.string() },
+  handler: async (ctx, args) => {
+    const player = await playerFromSession(ctx, args.sessionToken);
+    if (!player) return { error: "Not signed in." };
+    if (!/^[a-z0-9-]{1,40}$/.test(args.gameId)) return { error: "Invalid game." };
+    const existing = await ctx.db
+      .query("favorites")
+      .withIndex("by_player", q => q.eq("playerId", player._id))
+      .filter(q => q.eq(q.field("gameId"), args.gameId))
+      .unique();
+    if (existing) {
+      await ctx.db.delete(existing._id);
+      return { favorited: false };
+    }
+    await ctx.db.insert("favorites", {
+      playerId: player._id,
+      gameId: args.gameId,
+      addedAt: Date.now(),
+    });
+    return { favorited: true };
   },
 });

@@ -51,11 +51,11 @@ export function Leaderboard() {
 
   const overallData = useQuery(
     api.games.getLeaderboard,
-    player?.sessionToken ? { since, sessionToken: player.sessionToken } : 'skip' as any,
+    !selectedGame && player?.sessionToken ? { since, sessionToken: player.sessionToken } : 'skip',
   );
   const gameData = useQuery(
     api.games.getLeaderboard,
-    selectedGame && player?.sessionToken ? { gameId: selectedGame, since, sessionToken: player.sessionToken } : 'skip' as any,
+    selectedGame && player?.sessionToken ? { gameId: selectedGame, since, sessionToken: player.sessionToken } : 'skip',
   );
 
   const isLoading = selectedGame ? gameData === undefined : overallData === undefined;
@@ -64,19 +64,23 @@ export function Leaderboard() {
   const entries = useMemo(() => {
     return rawEntries
       .filter(e => e && e.playerName)
-      .sort((a, b) => b.totalStars - a.totalStars);
+      .sort((a, b) => b.totalStars - a.totalStars || b.totalScore - a.totalScore);
   }, [rawEntries]);
 
   const maxStars = useMemo(() => entries.length > 0 ? entries[0].totalStars : 1, [entries]);
 
-  const currentPlayerIndex = useMemo(() => entries.findIndex(e => e.playerName === player?.name), [entries, player]);
+  const currentPlayerIndex = useMemo(
+    () => entries.findIndex(e => (player?.playerId ? e.playerId === player.playerId : e.playerName === player?.name)),
+    [entries, player],
+  );
   const currentPlayerEntry = currentPlayerIndex >= 0 ? entries[currentPlayerIndex] : null;
 
   useEffect(() => {
     const el = listRef.current;
-    if (!el || currentPlayerIndex < 3) { setShowSticky(false); return; }
+    if (!el || currentPlayerIndex < 3 || !player) { setShowSticky(false); return; }
     const onScroll = () => {
-      const playerEl = el.querySelector(`[data-player="${player?.name}"]`) as HTMLElement;
+      const rows = el.querySelectorAll<HTMLElement>('[data-player-id]');
+      const playerEl = Array.from(rows).find(r => r.dataset.playerId === player.playerId);
       if (!playerEl) { setShowSticky(false); return; }
       const rect = playerEl.getBoundingClientRect();
       const containerRect = el.getBoundingClientRect();
@@ -85,7 +89,7 @@ export function Leaderboard() {
     el.addEventListener('scroll', onScroll);
     onScroll();
     return () => el.removeEventListener('scroll', onScroll);
-  }, [currentPlayerIndex, player?.name, entries]);
+  }, [currentPlayerIndex, player, entries]);
 
   const getGameName = (gameId: string) => {
     const game = getGame(gameId);
@@ -231,13 +235,12 @@ export function Leaderboard() {
             {/* Top 3 podium */}
             {entries.slice(0, 3).map((entry, idx) => {
               const s = TOP3[idx];
-              const isMe = entry.playerName === player?.name;
-              const tier = getRankTier(entry.totalStars);
+              const isMe = player?.playerId ? entry.playerId === player.playerId : entry.playerName === player?.name;
               const barPct = maxStars > 0 ? (entry.totalStars / maxStars) * 100 : 0;
               return (
                 <div
                   key={entry.playerId}
-                  data-player={entry.playerName}
+                  data-player-id={entry.playerId}
                   className={`relative rounded-2xl p-4 border ${s.border} ${s.bg} ${s.glow} ${isMe ? 'ring-2 ring-accent' : ''}`}
                 >
                   <div className="flex items-center gap-3">
@@ -292,12 +295,11 @@ export function Leaderboard() {
             {/* Positions 4+ */}
             {entries.slice(3).map((entry, idx) => {
               const rank = idx + 4;
-              const isMe = entry.playerName === player?.name;
-              const tier = getRankTier(entry.totalStars);
+              const isMe = player?.playerId ? entry.playerId === player.playerId : entry.playerName === player?.name;
               return (
                 <div
                   key={entry.playerId}
-                  data-player={entry.playerName}
+                  data-player-id={entry.playerId}
                   className={`flex items-center gap-3 px-3 py-3 rounded-xl transition-colors border ${
                     isMe
                       ? 'bg-accent/10 border-accent/30 ring-1 ring-accent/20'

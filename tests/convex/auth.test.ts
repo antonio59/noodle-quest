@@ -300,4 +300,75 @@ describe("admin functions", () => {
     // (one failed attempt above — still well under the lockout)
     expect((await t.mutation(api.auth.logIn, { name: NAME, pin: "654321" })).error).toBeUndefined();
   });
+
+  test("logIn is case-insensitive and getSessionPlayer verifies live sessions", async () => {
+    const t = setup();
+    const alice = await approvedPlayer(t, "Alice", PIN);
+    const lower = await t.mutation(api.auth.logIn, { name: "alice", pin: PIN });
+    expect(lower.error).toBeUndefined();
+    expect(lower.name).toBe("Alice");
+
+    const session = await t.query(api.auth.getSessionPlayer, { sessionToken: lower.sessionToken! });
+    expect(session?.name).toBe("Alice");
+
+    await t.mutation(api.auth.logOut, { sessionToken: lower.sessionToken! });
+    expect(await t.query(api.auth.getSessionPlayer, { sessionToken: lower.sessionToken! })).toBeNull();
+    // original session still valid
+    expect((await t.query(api.auth.getSessionPlayer, { sessionToken: alice.sessionToken }))?.playerId).toBe(alice.playerId);
+  });
+
+  test("kid mode can be turned on freely, but turning off requires a parent PIN or admin", async () => {
+    const t = setup();
+    process.env.ADMIN_SECRET = "test-admin-secret-min-24chars!";
+    const parent = await approvedPlayer(t, "Parent", "111111");
+    const kid = await approvedPlayer(t, "Kiddo", "222222");
+
+    // Kid mode ON works without guardian PIN
+    const on = await t.mutation(api.auth.updatePrefs, { sessionToken: kid.sessionToken, kidMode: true });
+    expect(on.success).toBe(true);
+
+    // Turning OFF without guardian PIN is rejected
+    const noPin = await t.mutation(api.auth.updatePrefs, { sessionToken: kid.sessionToken, kidMode: false });
+    expect(noPin.error).toContain("passcode");
+
+    // Using kid's own PIN is rejected when an adult exists
+    const selfPin = await t.mutation(api.auth.updatePrefs, {
+      sessionToken: kid.sessionToken, kidMode: false, guardianName: "Kiddo", guardianPin: "222222",
+    });
+    expect(selfPin.error).toContain("adult");
+
+    // Wrong parent PIN is rejected
+    const wrongPin = await t.mutation(api.auth.updatePrefs, {
+      sessionToken: kid.sessionToken, kidMode: false, guardianName: "Parent", guardianPin: "999999",
+    });
+    expect(wrongPin.error).toBe("Wrong passcode!");
+
+    // Correct parent PIN unlocks kid mode
+    const ok = await t.mutation(api.auth.updatePrefs, {
+      sessionToken: kid.sessionToken, kidMode: false, guardianName: "Parent", guardianPin: "111111",
+    });
+    expect(ok.success).toBe(true);
+    expect(ok.kidMode).toBe(false);
+
+    // Admin can also toggle kid mode directly
+    const adminOn = await t.mutation(api.auth.adminSetKidMode, {
+      playerId: kid.playerId, kidMode: true, adminSecret: "test-admin-secret-min-24chars!",
+    });
+    expect(adminOn.success).toBe(true);
+    expect((await t.query(api.auth.getSessionPlayer, { sessionToken: kid.sessionToken }))?.kidMode).toBe(true);
+    // Keep parent variable referenced cleanly
+    expect(parent.playerId).toBeDefined();
+  });
+
+  test("searchPlayers excludes pending and rejected accounts", async () => {
+    const t = setup();
+    const viewer = await approvedPlayer(t, "Viewer");
+    await approvedPlayer(t, "Samuel");
+    await signUp(t, "Sammy Pending");
+    const rej = await signUp(t, "Samantha Rejected");
+    await t.run(async ctx => ctx.db.patch(rej.playerId!, { status: "rejected" as const }));
+
+    const matches = await t.query(api.auth.searchPlayers, { query: "Sam", sessionToken: viewer.sessionToken });
+    expect(matches.map(m => m.name)).toEqual(["Samuel"]);
+  });
 });

@@ -33,6 +33,34 @@ describe("saveScore", () => {
     expect(feed[0].type).toBe("score");
   });
 
+  test("writes a clean activity message when stars is 0", async () => {
+    const t = setup();
+    const { sessionToken } = await signedUpPlayer(t);
+    await t.mutation(api.games.saveScore, { sessionToken, gameId: "chess", stage: 1, score: 10, stars: 0 });
+    const feed = await t.run(async ctx => ctx.db.query("feed").collect());
+    expect(feed).toHaveLength(1);
+    expect(feed[0].content).toBe("played chess!");
+  });
+});
+
+describe("favorites", () => {
+  test("toggles and returns per-player favorites", async () => {
+    const t = setup();
+    const alice = await signedUpPlayer(t, "Alice");
+    const bob = await signedUpPlayer(t, "Bob");
+
+    expect(await t.query(api.games.getFavorites, { sessionToken: alice.sessionToken })).toEqual([]);
+    expect((await t.mutation(api.games.toggleFavorite, { sessionToken: alice.sessionToken, gameId: "chess" })).favorited).toBe(true);
+    expect(await t.query(api.games.getFavorites, { sessionToken: alice.sessionToken })).toEqual(["chess"]);
+    expect(await t.query(api.games.getFavorites, { sessionToken: bob.sessionToken })).toEqual([]);
+
+    expect((await t.mutation(api.games.toggleFavorite, { sessionToken: alice.sessionToken, gameId: "chess" })).favorited).toBe(false);
+    expect(await t.query(api.games.getFavorites, { sessionToken: alice.sessionToken })).toEqual([]);
+  });
+});
+
+describe("saveScore — progress accumulation", () => {
+
   test("keeps the best high score and accumulates plays", async () => {
     const t = setup();
     const { sessionToken } = await signedUpPlayer(t);
@@ -181,5 +209,62 @@ describe("adminMergePlayers", () => {
     // Source player's sessions are gone
     const sessions = await t.run(async ctx => ctx.db.query("sessions").collect());
     expect(sessions.every(s => s.playerId === b.playerId)).toBe(true);
+  });
+
+  test("migrates reactions, puzzle times, family puzzles, and N-player rosters", async () => {
+    const t = setup();
+    process.env.ADMIN_SECRET = "test-admin-secret-min-24chars!";
+    const a = await signedUpPlayer(t, "Source2");
+    const b = await signedUpPlayer(t, "Target2");
+
+    const { postId } = await t.mutation(api.feed.createPost, { sessionToken: b.sessionToken, type: "chat", content: "hi" });
+    await t.mutation(api.feed.toggleReaction, { sessionToken: a.sessionToken, postId: postId!, emoji: "🔥" });
+    await t.mutation(api.feed.toggleReaction, { sessionToken: b.sessionToken, postId: postId!, emoji: "🔥" });
+    await t.mutation(api.feed.toggleReaction, { sessionToken: a.sessionToken, postId: postId!, emoji: "🎉" });
+
+    await t.run(async ctx => {
+      await ctx.db.insert("puzzle_times", {
+        puzzleKey: "week:2026-W50", playerId: a.playerId, playerName: "Source2", playerAvatar: "🦊", seconds: 42, completedAt: 100,
+      });
+      await ctx.db.insert("puzzle_times", {
+        puzzleKey: "week:2026-W50", playerId: b.playerId, playerName: "Target2", playerAvatar: "🐱", seconds: 90, completedAt: 50,
+      });
+      await ctx.db.insert("family_puzzles", {
+        title: "Pets", entries: [{ answer: "CAT", clue: "Meow" }], createdBy: a.playerId, creatorName: "Source2", creatorAvatar: "🦊", createdAt: 100,
+      });
+      await ctx.db.insert("multiplayer_sessions", {
+        gameId: "ludo",
+        player1Id: b.playerId, player1Name: "Target2", player1Avatar: "🐱",
+        players: [
+          { id: b.playerId, name: "Target2", avatar: "🐱", seat: 1 },
+          { id: a.playerId, name: "Source2", avatar: "🦊", seat: 2 },
+        ],
+        boardState: null, currentPlayer: 1, status: "playing", moves: [], createdAt: 1, updatedAt: 1,
+      });
+    });
+
+    const res = await t.mutation(api.auth.adminMergePlayers, {
+      sourceId: a.playerId, targetId: b.playerId, adminSecret: "test-admin-secret-min-24chars!",
+    });
+    expect(res.success).toBe(true);
+
+    // Duplicate 🔥 reaction deduped; 🎉 reaction reassigned
+    const reactions = await t.run(async ctx => ctx.db.query("reactions").collect());
+    expect(reactions).toHaveLength(2);
+    expect(reactions.every(r => r.playerId === b.playerId)).toBe(true);
+
+    // Best puzzle time (42s) kept on target
+    const times = await t.run(async ctx => ctx.db.query("puzzle_times").collect());
+    expect(times).toHaveLength(1);
+    expect(times[0].playerId).toBe(b.playerId);
+    expect(times[0].seconds).toBe(42);
+
+    // Family puzzle reassigned
+    const puzzles = await t.run(async ctx => ctx.db.query("family_puzzles").collect());
+    expect(puzzles[0].createdBy).toBe(b.playerId);
+
+    // N-player roster updated
+    const mp = await t.run(async ctx => ctx.db.query("multiplayer_sessions").collect());
+    expect(mp[0].players!.every(seat => seat.id === b.playerId)).toBe(true);
   });
 });

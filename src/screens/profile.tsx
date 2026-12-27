@@ -4,11 +4,12 @@ import { api } from '../../convex/_generated/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { getAllGames } from '@/lib/game-registry';
 import { AVATARS } from '@/lib/avatars';
-import { LogOut, Star, Gamepad2, Trophy, Zap, AlertTriangle, Pencil, Check, ChevronRight, Users, Volume2, VolumeX } from 'lucide-react';
+import { LogOut, Star, Gamepad2, Trophy, Zap, AlertTriangle, Pencil, Check, ChevronRight, Users, Volume2, VolumeX, Lock } from 'lucide-react';
 import { feedbackEnabled, setFeedbackEnabled, playWin } from '@/lib/feedback';
 import { useNavigate } from 'react-router-dom';
 import { getRankTier, RANK_TIERS } from '@/lib/rank-tiers';
 import { GameArt } from '@/components/GameArt';
+import { ModalShell } from '@/components/ModalShell';
 
 export function Profile() {
   const { player, logout, updateAvatar, updateName, updatePrefs } = useAuth();
@@ -20,9 +21,18 @@ export function Profile() {
   const [nameSaving, setNameSaving] = useState(false);
   const [showAllAvatars, setShowAllAvatars] = useState(false);
   const [fxOn, setFxOn] = useState(feedbackEnabled);
+  const [showKidUnlock, setShowKidUnlock] = useState(false);
+  const [guardianName, setGuardianName] = useState('');
+  const [guardianPin, setGuardianPin] = useState('');
+  const [unlockError, setUnlockError] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
   const kidMode = !!player?.kidMode;
   const lightTheme = player?.theme === 'light';
   const games = getAllGames();
+
+  const familyPlayers = useQuery(api.auth.getAllPlayers, showKidUnlock ? {} : 'skip');
+  const guardianOptions = (familyPlayers ?? []).filter(p => p.id !== player?.playerId);
+  const effectiveGuardian = guardianName || guardianOptions[0]?.name || player?.name || '';
 
   const toggleFx = () => {
     const next = !fxOn;
@@ -31,7 +41,39 @@ export function Profile() {
     if (next) playWin();
   };
 
-  const toggleKidMode = () => { void updatePrefs({ kidMode: !kidMode }); };
+  const toggleKidMode = () => {
+    if (kidMode) {
+      setGuardianName('');
+      setGuardianPin('');
+      setUnlockError('');
+      setShowKidUnlock(true);
+    } else {
+      void updatePrefs({ kidMode: true });
+    }
+  };
+
+  const handleUnlockKidMode = async () => {
+    if (!effectiveGuardian || !/^\d{6}$/.test(guardianPin)) {
+      setUnlockError('Choose a parent account and enter their 6-digit passcode.');
+      return;
+    }
+    setUnlocking(true);
+    setUnlockError('');
+    const err = await updatePrefs({
+      kidMode: false,
+      guardianName: effectiveGuardian,
+      guardianPin,
+    });
+    setUnlocking(false);
+    if (err) {
+      setUnlockError(err);
+      setGuardianPin('');
+    } else {
+      setShowKidUnlock(false);
+      setGuardianPin('');
+    }
+  };
+
   const toggleTheme = () => { void updatePrefs({ theme: lightTheme ? 'dark' : 'light' }); };
 
   const stats = useQuery(api.games.getPlayerStats, player?.sessionToken ? { sessionToken: player.sessionToken } : 'skip' as any);
@@ -53,14 +95,9 @@ export function Profile() {
 
   const tier = getRankTier(totalStars);
   const nextTierStars = tier.next;
-  const prevTierMin = nextTierStars !== null
-    ? (RANK_TIERS.find(t => t.next === nextTierStars)?.min ?? 0)
-    : tier.min;
   const tierProgress = nextTierStars !== null
     ? Math.min(((totalStars - tier.min) / (nextTierStars - tier.min)) * 100, 100)
     : 100;
-
-  const avatarsToShow = showAllAvatars ? AVATARS : AVATARS.slice(0, 20);
 
   return (
     <div className="h-full overflow-y-auto">
@@ -157,12 +194,7 @@ export function Profile() {
               </div>
               <div className="w-full h-2 bg-black/20 rounded-full overflow-hidden">
                 <div
-                  className={`h-full rounded-full transition-all duration-700 ${
-                    tier.label === 'Bronze' ? 'bg-orange-400' :
-                    tier.label === 'Silver' ? 'bg-slate-300' :
-                    tier.label === 'Gold'   ? 'bg-yellow-400' :
-                    'bg-emerald-400'
-                  }`}
+                  className={`h-full rounded-full transition-all duration-700 ${tier.barColor}`}
                   style={{ width: `${tierProgress}%` }}
                 />
               </div>
@@ -343,8 +375,15 @@ export function Profile() {
           className="w-full flex items-center justify-between bg-card hover:bg-card-hover py-3 px-5 rounded-2xl border border-white/8 transition-all active:scale-[0.99]"
         >
           <span className="flex flex-col items-start gap-0.5 text-left">
-            <span className="font-semibold text-sm">Kid mode</span>
-            <span className="text-text-muted text-xs font-normal">Activity feed only — no free chat or GIFs</span>
+            <span className="font-semibold text-sm flex items-center gap-1.5">
+              Kid mode
+              {kidMode && <Lock size={12} className="text-accent" aria-hidden />}
+            </span>
+            <span className="text-text-muted text-xs font-normal">
+              {kidMode
+                ? 'Activity feed only — parent passcode required to turn off'
+                : 'Activity feed only — no free chat or GIFs'}
+            </span>
           </span>
           <span
             className={`relative w-10 h-6 rounded-full transition-colors flex-shrink-0 ${kidMode ? 'bg-accent' : 'bg-card-hover'}`}
@@ -372,6 +411,61 @@ export function Profile() {
           <LogOut size={16} /> Log Out
         </button>
       </div>
+
+      {/* Parent unlock modal for turning off Kid mode */}
+      {showKidUnlock && (
+        <ModalShell title="Turn off Kid mode" onClose={() => setShowKidUnlock(false)}>
+          <p className="text-text-muted text-xs mb-4 leading-relaxed">
+            Ask a parent or adult family member to select their profile and enter their 6-digit passcode.
+          </p>
+          <div className="space-y-3">
+            <label className="block">
+              <span className="text-[11px] font-semibold text-text-muted uppercase tracking-wide">Parent account</span>
+              <select
+                value={effectiveGuardian}
+                onChange={e => { setGuardianName(e.target.value); setUnlockError(''); }}
+                className="mt-1 w-full bg-surface rounded-xl px-3 py-2.5 text-sm text-text outline-none focus:ring-2 ring-accent/50"
+              >
+                {(guardianOptions.length > 0 ? guardianOptions : [{ id: player?.playerId ?? 'me', name: player?.name ?? '', avatar: player?.avatar ?? '🎮' }]).map(p => (
+                  <option key={p.id} value={p.name}>{p.avatar} {p.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="text-[11px] font-semibold text-text-muted uppercase tracking-wide">6-digit passcode</span>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="••••••"
+                value={guardianPin}
+                onChange={e => { setGuardianPin(e.target.value.replace(/\D/g, '').slice(0, 6)); setUnlockError(''); }}
+                onKeyDown={e => e.key === 'Enter' && handleUnlockKidMode()}
+                autoFocus
+                className="mt-1 w-full bg-surface rounded-xl px-3 py-2.5 text-base tracking-widest text-text outline-none focus:ring-2 ring-accent/50"
+              />
+            </label>
+            {unlockError && <p className="text-danger text-xs" role="alert">{unlockError}</p>}
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowKidUnlock(false)}
+                className="flex-1 bg-surface hover:bg-card-hover text-text font-semibold py-2.5 rounded-xl text-sm transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleUnlockKidMode}
+                disabled={unlocking || guardianPin.length !== 6}
+                className="flex-1 bg-accent text-bg font-bold py-2.5 rounded-xl text-sm hover:opacity-90 disabled:opacity-40 transition-all active:scale-95"
+              >
+                {unlocking ? 'Checking…' : 'Unlock'}
+              </button>
+            </div>
+          </div>
+        </ModalShell>
+      )}
 
       {/* Logout confirmation modal */}
       {showLogoutConfirm && (

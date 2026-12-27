@@ -1,10 +1,11 @@
 import { useState, useEffect, createElement, Suspense, useRef, useMemo, useCallback } from 'react';
 import { usePageVisibility } from '@/hooks/usePageVisibility';
 import { useNavigate, useParams, useLocation } from 'react-router-dom';
-import { ArrowLeft, Star, ChevronRight, ChevronDown, ArrowRight, Lock, Flag, Loader2, Copy, Check } from 'lucide-react';
+import { ArrowLeft, Star, ChevronRight, ChevronDown, Lock, Flag, Loader2, Copy, Check, Volume2 } from 'lucide-react';
 import { useMutation, useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { useAuth } from '@/contexts/AuthContext';
+import { useAudio } from '@/contexts/AudioContext';
 import { getGameMeta, getGameComponent, getAllGames } from '@/lib/game-registry';
 import { playWin, playPerfect, playLose } from '@/lib/feedback';
 import { difficultyForStage, DIFFICULTY_STYLE } from '@/lib/difficulty';
@@ -25,6 +26,7 @@ export function PlayGame() {
   const { gameId } = useParams<{ gameId: string }>();
   const location = useLocation();
   const { player } = useAuth();
+  const audio = useAudio();
 
   const stage = (location.state as any)?.stage ?? 1;
   const fromTab = (location.state as any)?.fromTab ?? 'brain';
@@ -50,6 +52,23 @@ export function PlayGame() {
   const [showChallengeModal, setShowChallengeModal] = useState(false);
   const [challengeOutcome, setChallengeOutcome] = useState<'won' | 'lost' | null>(null);
   const [hasCopied, setHasCopied] = useState(false);
+  const [autoAdvancing, setAutoAdvancing] = useState(false);
+
+  // Auto-advance timer — automatically cancelled if the user clicks Play Again,
+  // Stage N, Challenge a player, or navigates away.
+  useEffect(() => {
+    if (!autoAdvancing || !nextStage) return;
+    const id = setTimeout(() => {
+      setAutoAdvancing(false);
+      setEnded(null);
+      setScore(0);
+      setProgress(0);
+      setCurrentStage(nextStage);
+      setNextStage(null);
+      setMessage('');
+    }, 2200);
+    return () => clearTimeout(id);
+  }, [autoAdvancing, nextStage]);
 
   // Page-visibility pause (tab switch, lock screen, incoming call)
   const isPageHidden = usePageVisibility();
@@ -177,6 +196,74 @@ export function PlayGame() {
     liveSession?.players,
   ]);
 
+  const handleEnd = useCallback(async (result: GameResult) => {
+    setAutoAdvancing(false);
+    if (isPassAndPlay) {
+      local.finishRound(result);
+      return;
+    }
+    if (!gameId || !gameMeta) return;
+    // Guarantee minimum 10 points for participation, then apply under-played bonus.
+    const baseScore = Math.max(result.score, 10);
+    const finalScore = applyBonus(baseScore, bonusMultiplier);
+    const finalResult = { ...result, score: finalScore };
+
+    setEnded(finalResult);
+    setSaving(true);
+
+    if (result.stars >= 3) playPerfect();
+    else if (result.stars >= 2) playWin();
+    else playLose();
+
+    if (player && saveScore) {
+      try {
+        await saveScore({
+          sessionToken: player.sessionToken,
+          gameId,
+          stage: currentStage,
+          score: finalScore,
+          stars: result.stars,
+        });
+      } catch {
+        // save failed silently
+      }
+    }
+    // Resolve a pending challenge with this score
+    if (challengeId && player) {
+      try {
+        const res = await respondToChallenge({
+          sessionToken: player.sessionToken,
+          challengeId: challengeId as never,
+          toScore: finalScore,
+        });
+        if (res && 'won' in res) setChallengeOutcome(res.won ? 'won' : 'lost');
+      } catch {
+        // challenge result is decoration — the score itself was saved
+      }
+    }
+    setSaving(false);
+
+    // Auto-advance on success (2+ stars) after a brief pause; cancelled if
+    // the player clicks Play Again, Stage N, Challenge, or navigates away.
+    if (result.stars >= 2 && currentStage < gameMeta.stages) {
+      setNextStage(currentStage + 1);
+      setAutoAdvancing(true);
+    } else if (result.stars > 0 && currentStage < gameMeta.stages) {
+      setNextStage(currentStage + 1);
+    }
+  }, [
+    isPassAndPlay,
+    local,
+    gameId,
+    gameMeta,
+    bonusMultiplier,
+    player,
+    saveScore,
+    currentStage,
+    challengeId,
+    respondToChallenge,
+  ]);
+
   // If the server session ends without the local game noticing (e.g. the
   // opponent resigned or their tab closed mid-move), close out locally so
   // the remaining player isn't stuck on a live board forever.
@@ -185,12 +272,12 @@ export function PlayGame() {
   useEffect(() => {
     if (!isMultiplayer || liveStatus !== 'finished' || ended) return;
     const iWon = liveWinner !== undefined && liveWinner === mySeat?.seat;
-    handleEnd({
+    void handleEnd({
       score: iWon ? 60 : 10,
       stars: iWon ? 3 : 1,
       summary: iWon ? 'Your opponent left — you win by forfeit!' : 'The game has ended.',
     });
-  }, [isMultiplayer, liveStatus, liveWinner, ended, mySeat?.seat]);
+  }, [isMultiplayer, liveStatus, liveWinner, ended, mySeat?.seat, handleEnd]);
 
   const handleMultiplayerMove = useCallback((move: unknown) => {
     if (!sessionId || !player) return;
@@ -472,81 +559,8 @@ export function PlayGame() {
     );
   }
 
-  const handleEnd = async (result: GameResult) => {
-    if (isPassAndPlay) {
-      local.finishRound(result);
-      return;
-    }
-    // Guarantee minimum 10 points for participation, then apply under-played bonus.
-    const baseScore = Math.max(result.score, 10);
-    const finalScore = applyBonus(baseScore, bonusMultiplier);
-    const finalResult = { ...result, score: finalScore };
-
-    setEnded(finalResult);
-    setSaving(true);
-
-    if (result.stars >= 3) playPerfect();
-    else if (result.stars >= 2) playWin();
-    else playLose();
-
-    if (player && saveScore) {
-      try {
-        await saveScore({
-          sessionToken: player.sessionToken,
-          gameId,
-          stage: currentStage,
-          score: finalScore,
-          stars: result.stars,
-        });
-      } catch (err) {
-        // save failed silently
-      }
-    }
-    // Resolve a pending challenge with this score
-    if (challengeId && player) {
-      try {
-        const res = await respondToChallenge({
-          sessionToken: player.sessionToken,
-          challengeId: challengeId as never,
-          toScore: finalScore,
-        });
-        if (res && 'won' in res) setChallengeOutcome(res.won ? 'won' : 'lost');
-      } catch {
-        // challenge result is decoration — the score itself was saved
-      }
-    }
-    setSaving(false);
-
-    // Auto-advance on success (2+ stars) after a brief pause
-    if (result.stars >= 2 && currentStage < gameMeta.stages) {
-      setNextStage(currentStage + 1);
-      setTimeout(() => {
-        setEnded(null);
-        setScore(0);
-        setProgress(0);
-        setCurrentStage(currentStage + 1);
-        setNextStage(null);
-        setMessage('');
-      }, 2200);
-    } else if (result.stars > 0 && currentStage < gameMeta.stages) {
-      setNextStage(currentStage + 1);
-    }
-  };
-
-  const renderStars = (count: number) => (
-    <div className="flex justify-center gap-2 my-4">
-      {[1, 2, 3].map(i => (
-        <Star
-          key={i}
-          size={36}
-          className={i <= count ? 'text-warning' : 'text-card-hover'}
-          fill={i <= count ? 'currentColor' : 'none'}
-        />
-      ))}
-    </div>
-  );
-
   const goBackToGames = () => {
+    setAutoAdvancing(false);
     // Quitting mid-game resigns the session so the opponent isn't left waiting.
     if (isMultiplayer && sessionId && player && liveSession && liveSession.status !== 'finished') {
       resignSession({ sessionId: sessionId as any, sessionToken: player.sessionToken })
@@ -646,7 +660,7 @@ export function PlayGame() {
 
           {saving && <p className="text-text-muted text-xs mb-3 animate-pulse">Saving...</p>}
 
-          {isGood && nextStage && (
+          {isGood && nextStage && autoAdvancing && (
             <p className="text-accent text-sm font-semibold mb-4 animate-pulse">
               Advancing to Stage {nextStage}...
             </p>
@@ -655,14 +669,14 @@ export function PlayGame() {
           {/* Primary actions */}
           <div className="grid grid-cols-2 gap-2 mb-2">
             <button
-              onClick={() => { setEnded(null); setScore(0); setProgress(0); setNextStage(null); }}
+              onClick={() => { setAutoAdvancing(false); setEnded(null); setScore(0); setProgress(0); setNextStage(null); }}
               className="bg-card hover:bg-card-hover text-text font-bold py-3 rounded-2xl transition-colors active:scale-95 text-sm"
             >
               Play Again
             </button>
             {nextStage ? (
               <button
-                onClick={() => { setEnded(null); setScore(0); setProgress(0); setNextStage(null); setCurrentStage(nextStage); }}
+                onClick={() => { setAutoAdvancing(false); setEnded(null); setScore(0); setProgress(0); setNextStage(null); setCurrentStage(nextStage); }}
                 className={`font-bold py-3 rounded-2xl hover:opacity-90 active:scale-95 text-sm flex items-center justify-center gap-1 ${
                   isPerfect ? 'bg-yellow-400 text-bg' : 'bg-accent text-bg'
                 }`}
@@ -682,7 +696,7 @@ export function PlayGame() {
           {/* Challenge a player with this score */}
           {!isMultiplayer && !challengeId && ended.score > 0 && player && (
             <button
-              onClick={() => setShowChallengeModal(true)}
+              onClick={() => { setAutoAdvancing(false); setShowChallengeModal(true); }}
               className="w-full flex items-center justify-center gap-1.5 bg-card hover:bg-card-hover text-accent font-bold py-2.5 rounded-2xl border border-accent/30 transition-colors active:scale-95 text-sm mb-1"
             >
               <Swords size={14} aria-hidden /> Challenge a player
@@ -758,6 +772,17 @@ export function PlayGame() {
         </button>
         )}
         <div className="flex items-center gap-2 min-w-[60px] justify-end pr-2">
+          {audio.isPlaying && (
+            <button
+              type="button"
+              onClick={audio.stop}
+              aria-label="Stop background music"
+              title="Stop background music"
+              className="p-1.5 rounded-lg bg-accent/15 text-accent hover:bg-accent/25 transition-colors"
+            >
+              <Volume2 size={14} />
+            </button>
+          )}
           {bonusTier && !isPassAndPlay && (
             <span
               className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-card border border-white/5 ${bonusTier.color}`}

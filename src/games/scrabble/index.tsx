@@ -14,6 +14,9 @@ import { ScrabbleHud } from './Hud';
 import { TileRack } from './Rack';
 import { StartScreen } from './StartScreen';
 import { evaluatePlacement } from './placement';
+import { applyTileDrop, type DragSource, type DropTarget } from './tileDrop';
+import { useTileDrag } from './useTileDrag';
+import { TileDragGhost } from './TileDragGhost';
 import { LocalCurtain, localIntro, localSeatBadge, localSeatName, useLocalTurns } from './local';
 import {
   DICTIONARIES, fetchDictionary, getPreferredDictionary, setPreferredDictionary,
@@ -256,13 +259,25 @@ function ScrabbleGame({ stage, onScore, onProgress, onMessage, onEnd, aiDifficul
     timeoutsRef.current.push(setTimeout(() => onEnd({ score: mine, stars, summary }), 800));
   }, [targetScore, onEnd, isLocal, local.finish]);
 
-  const handleRackClick = (idx: number) => {
+  const handleDrop = (source: DragSource, target: DropTarget) => {
     if (!isHumanTurn) return;
+    const next = applyTileDrop({ board, rack: playerRack, placed: placedKeys }, lockedCells, source, target);
+    if (!next) return;
+    setBoard(next.board);
+    setRacks(prev => prev.map((rack, i) => (i === mySeat ? next.rack : rack)));
+    setPlacedCells(new Map([...next.placed].map(key => [key, true as const])));
+    setSelectedTile(null);
+  };
+  const tileDrag = useTileDrag({ enabled: isHumanTurn, onDrop: handleDrop });
+  const dragging = tileDrag.drag;
+
+  const handleRackClick = (idx: number) => {
+    if (!isHumanTurn || tileDrag.isClickAfterDrag()) return;
     setSelectedTile(prev => prev === idx ? null : idx);
   };
 
   const handleBoardClick = (r: number, c: number) => {
-    if (!isHumanTurn) return;
+    if (!isHumanTurn || tileDrag.isClickAfterDrag()) return;
     const key = `${r},${c}`;
     if (lockedCells.has(key)) return;
 
@@ -556,7 +571,15 @@ function ScrabbleGame({ stage, onScore, onProgress, onMessage, onEnd, aiDifficul
       />
 
       {/* ── SVG Board ── */}
-      <ScrabbleBoard board={board} placedKeys={placedKeys} isHumanTurn={isHumanTurn} onCellClick={handleBoardClick} />
+      <ScrabbleBoard
+        board={board}
+        placedKeys={placedKeys}
+        isHumanTurn={isHumanTurn}
+        onCellClick={handleBoardClick}
+        onPlacedTilePointerDown={(r, c, letter) => tileDrag.pressTile({ kind: 'board', r, c }, letter)}
+        dragFrom={dragging?.source.kind === 'board' ? `${dragging.source.r},${dragging.source.c}` : null}
+        dropCell={dragging?.target?.kind === 'cell' ? `${dragging.target.r},${dragging.target.c}` : null}
+      />
 
       {/* ── Score preview / breakdown ── */}
       {livePreview && (
@@ -648,7 +671,11 @@ function ScrabbleGame({ stage, onScore, onProgress, onMessage, onEnd, aiDifficul
         disabled={!isHumanTurn}
         hidden={!local.handVisible}
         onSelect={handleRackClick}
+        onTilePointerDown={(index, letter) => tileDrag.pressTile({ kind: 'rack', index }, letter)}
+        dragIndex={dragging?.source.kind === 'rack' ? dragging.source.index : null}
+        dropSlot={dragging?.target?.kind === 'rack' ? dragging.target.index : undefined}
       />
+      <TileDragGhost drag={dragging} />
 
       {local.showCurtain && (
         <LocalCurtain

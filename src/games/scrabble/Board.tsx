@@ -21,9 +21,17 @@ interface ScrabbleBoardProps {
   placedKeys: Set<string>;
   isHumanTurn: boolean;
   onCellClick: (r: number, c: number) => void;
+  /** Starts a possible drag of a tile placed this turn. */
+  onPlacedTilePointerDown?: (r: number, c: number, letter: string) => (e: React.PointerEvent) => void;
+  /** "r,c" of a placed tile being dragged (dimmed). */
+  dragFrom?: string | null;
+  /** "r,c" of the square under a dragged tile. */
+  dropCell?: string | null;
 }
 
-export function ScrabbleBoard({ board, placedKeys, isHumanTurn, onCellClick }: ScrabbleBoardProps) {
+export function ScrabbleBoard({
+  board, placedKeys, isHumanTurn, onCellClick, onPlacedTilePointerDown, dragFrom = null, dropCell = null,
+}: ScrabbleBoardProps) {
   return (
     <div className="flex-1 min-h-0 w-full overflow-hidden flex items-center justify-center p-1">
       <svg
@@ -80,13 +88,22 @@ export function ScrabbleBoard({ board, placedKeys, isHumanTurn, onCellClick }: S
               ? BONUS_FILL[bonus]
               : '#1e1a4a';
 
+          const draggable = isPlaced && isHumanTurn && !!onPlacedTilePointerDown;
+          const isDropTarget = dropCell === key && !cell;
+
           return (
             <g
               role="button"
               aria-label={`Row ${r + 1}, column ${c + 1}${cell ? `: ${cell}` : ''}`}
               key={key}
+              data-cell={key}
               onClick={() => isHumanTurn && onCellClick(r, c)}
-              style={{ cursor: isHumanTurn ? 'pointer' : 'default' }}
+              onPointerDown={draggable ? onPlacedTilePointerDown(r, c, cell!) : undefined}
+              opacity={dragFrom === key ? 0.35 : 1}
+              style={{
+                cursor: draggable ? 'grab' : isHumanTurn ? 'pointer' : 'default',
+                touchAction: draggable ? 'none' : undefined,
+              }}
             >
               {/* Cell background */}
               <rect
@@ -97,6 +114,21 @@ export function ScrabbleBoard({ board, placedKeys, isHumanTurn, onCellClick }: S
                 rx={1.5}
                 fill={cellFill}
               />
+
+              {/* Where a dragged tile will land */}
+              {isDropTarget && (
+                <rect
+                  x={x + 1}
+                  y={y + 1}
+                  width={BCS - 2}
+                  height={BCS - 2}
+                  rx={2}
+                  fill="rgba(240,168,58,0.35)"
+                  stroke="#f0a83a"
+                  strokeWidth={1.8}
+                  style={{ pointerEvents: 'none' }}
+                />
+              )}
 
               {/* Bonus label when empty */}
               {!cell && bonus && (

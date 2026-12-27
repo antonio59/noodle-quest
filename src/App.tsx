@@ -1,11 +1,13 @@
 import { lazy, Suspense } from 'react';
-import { BrowserRouter, Routes, Route, Outlet, useNavigate } from 'react-router-dom';
-import { LogOut } from 'lucide-react';
+import { BrowserRouter, Routes, Route, Outlet, Navigate, useNavigate } from 'react-router-dom';
+import { LogOut, Music, Square } from 'lucide-react';
 import { Home } from '@/screens/home';
 import { Landing } from '@/screens/landing';
 import { Auth } from '@/screens/auth';
 import { useAuth } from '@/contexts/AuthContext';
+import { useAudio } from '@/contexts/AudioContext';
 import { NavBar } from '@/components/NavBar';
+import { TRACKS } from '@/tracks/track-list';
 
 // Lazy-loaded route screens
 const GameHub = lazy(() => import('@/screens/game-hub').then(m => ({ default: m.GameHub })));
@@ -43,8 +45,10 @@ function ScreenFallback() {
 // unavoidable — placing it at the top of the viewport above all screens.
 function ActiveAccountBar() {
   const { player, logout } = useAuth();
+  const audio = useAudio();
   const navigate = useNavigate();
   if (!player) return null;
+  const activeTrack = audio.isPlaying ? TRACKS.find(t => t.id === audio.currentTrack) : null;
   const handleSwitch = () => { logout(); navigate('/auth'); };
   return (
     <div className="nq-account-bar flex-shrink-0 bg-accent/12 border-b border-accent/20 px-3 py-1.5 flex items-center justify-between gap-2">
@@ -53,15 +57,39 @@ function ActiveAccountBar() {
         <span className="nq-account-label text-[10px] uppercase tracking-wide text-text-muted font-semibold flex-shrink-0">Playing as</span>
         <span className="text-xs font-bold text-text truncate">{player.name}</span>
       </div>
-      <button
-        onClick={handleSwitch}
-        aria-label="Sign out and switch player"
-        className="nq-account-switch flex items-center gap-1 text-[11px] font-semibold text-primary hover:bg-primary/15 active:scale-95 px-2 py-1 rounded-lg transition-all flex-shrink-0"
-        title="Sign out and switch player"
-      >
-        <LogOut size={12} />
-        <span className="nq-account-switch-label">Switch</span>
-      </button>
+      <div className="flex items-center gap-1.5 flex-shrink-0">
+        {activeTrack && (
+          <div className="flex items-center gap-1 bg-surface/80 border border-white/10 rounded-full pl-2 pr-1 py-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => navigate('/games?tab=tracks')}
+              className="flex items-center gap-1 text-accent font-semibold hover:opacity-80 max-w-[96px] sm:max-w-[140px]"
+              title={`Now playing: ${activeTrack.name}`}
+            >
+              <Music size={11} className="flex-shrink-0 animate-pulse" aria-hidden />
+              <span className="truncate">{activeTrack.name}</span>
+            </button>
+            <button
+              type="button"
+              onClick={audio.stop}
+              aria-label="Stop background music"
+              title="Stop music"
+              className="w-5 h-5 rounded-full flex items-center justify-center text-text-muted hover:text-text hover:bg-white/10"
+            >
+              <Square size={9} fill="currentColor" />
+            </button>
+          </div>
+        )}
+        <button
+          onClick={handleSwitch}
+          aria-label="Sign out and switch player"
+          className="nq-account-switch flex items-center gap-1 text-[11px] font-semibold text-primary hover:bg-primary/15 active:scale-95 px-2 py-1 rounded-lg transition-all flex-shrink-0"
+          title="Sign out and switch player"
+        >
+          <LogOut size={12} />
+          <span className="nq-account-switch-label">Switch</span>
+        </button>
+      </div>
     </div>
   );
 }
@@ -154,7 +182,7 @@ export function AppRouter() {
         } />
 
         {/* Fallback */}
-        <Route path="*" element={<AuthGate><Home /></AuthGate>} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
   );

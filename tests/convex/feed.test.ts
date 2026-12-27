@@ -26,6 +26,58 @@ describe("createPost kid mode", () => {
     const res = await t.mutation(api.feed.createPost, { sessionToken: alice.sessionToken, type: "chat", content: "hi" });
     expect(res.postId).toBeDefined();
   });
+
+  test("kid-mode players cannot read chat, react, or see unread chat timestamps", async () => {
+    const t = setup();
+    const alice = await signedUp(t, "Alice");
+    const kid = await signedUp(t, "Kid");
+    const { postId } = await t.mutation(api.feed.createPost, { sessionToken: alice.sessionToken, type: "chat", content: "hello" });
+    await t.run(async ctx => ctx.db.patch(kid.playerId, { kidMode: true }));
+
+    expect(await t.query(api.feed.getChatMessages, { sessionToken: kid.sessionToken })).toEqual([]);
+    expect(await t.query(api.feed.getLatestChatTime, { sessionToken: kid.sessionToken })).toBe(0);
+    const react = await t.mutation(api.feed.toggleReaction, { sessionToken: kid.sessionToken, postId: postId!, emoji: "🔥" });
+    expect(react.error).toBe("Chat is switched off in kid mode.");
+  });
+});
+
+describe("chat deletePost, reaction validation, and unread timestamp", () => {
+  test("author can delete their own chat message (and reactions), others cannot", async () => {
+    const t = setup();
+    const alice = await signedUp(t, "Alice");
+    const bob = await signedUp(t, "Bob");
+    const { postId } = await t.mutation(api.feed.createPost, { sessionToken: alice.sessionToken, type: "chat", content: "oops" });
+    await t.mutation(api.feed.toggleReaction, { sessionToken: bob.sessionToken, postId: postId!, emoji: "😂" });
+
+    const forbidden = await t.mutation(api.feed.deletePost, { sessionToken: bob.sessionToken, postId: postId! });
+    expect(forbidden.error).toBe("You can only delete your own messages.");
+
+    const ok = await t.mutation(api.feed.deletePost, { sessionToken: alice.sessionToken, postId: postId! });
+    expect(ok.deleted).toBe(true);
+    expect(await t.run(async ctx => ctx.db.get(postId!))).toBeNull();
+    expect(await t.run(async ctx => ctx.db.query("reactions").collect())).toHaveLength(0);
+  });
+
+  test("toggleReaction rejects empty or oversized emoji values", async () => {
+    const t = setup();
+    const alice = await signedUp(t, "Alice");
+    const { postId } = await t.mutation(api.feed.createPost, { sessionToken: alice.sessionToken, type: "chat", content: "hi" });
+    expect((await t.mutation(api.feed.toggleReaction, { sessionToken: alice.sessionToken, postId: postId!, emoji: "   " })).error).toBe("Invalid reaction.");
+    expect((await t.mutation(api.feed.toggleReaction, { sessionToken: alice.sessionToken, postId: postId!, emoji: "x".repeat(20) })).error).toBe("Invalid reaction.");
+  });
+
+  test("getLatestChatTime ignores messages sent before viewer joined and viewer's own messages", async () => {
+    const t = setup();
+    const alice = await signedUp(t, "Alice");
+    await t.mutation(api.feed.createPost, { sessionToken: alice.sessionToken, type: "chat", content: "before bob" });
+    // Alice's own message shouldn't mark unread for Alice
+    expect(await t.query(api.feed.getLatestChatTime, { sessionToken: alice.sessionToken })).toBe(0);
+
+    // Bob joins strictly after Alice's post
+    const bob = await signedUp(t, "Bob");
+    await t.run(async ctx => ctx.db.patch(bob.playerId, { createdAt: Date.now() + 5000 }));
+    expect(await t.query(api.feed.getLatestChatTime, { sessionToken: bob.sessionToken })).toBe(0);
+  });
 });
 
 describe("postLocalMatch", () => {
