@@ -13,7 +13,11 @@ pnpm:
 #   ws                      >=8.21.0  GHSA-96hv-2xvq-fx4p (DoS)
 #   esbuild                 >=0.28.1  GHSA-gv7w-rqvm-qjhr (RCE)
 #   @babel/core             ^7.29.6   GHSA-4x5r-pxfx-6jf8 (arbitrary file read)
-#   react-router            ^7.18.2   GHSA-qwww-vcr4-c8h2 and related 7.17.x CVEs
+#   react-router            ^7.18.5   GHSA-qhgm-jj2j-75wj / GHSA-2rq8-3rm6-2w8f and earlier 7.18.x CVEs
+#   cross-spawn             ^7.1.1    GHSA-w3gc-668g-rf8f / GHSA-ghv9-86vm-4v8m (Windows command injection)
+#   parse5                  ^8.1.1    GHSA-wp8c-jm64-5g84 (CVE-2026-133245)
+#   semver@6                ^6.3.2    GHSA-rfgr-cjwv-66j6 (CVE-2026-137201)
+#   semver@7                ^7.8.6    GHSA-rfgr-cjwv-66j6 (CVE-2026-137201)
 #   undici                  ^7.30.1   GHSA-4cwx-7wf7-3272, CVE-2026-109869 / CVE-2026-109924 / CVE-2026-109841
 #   baseline-browser-mapping ^2.11.0  CVE-2026-45819 (process.exit DoS)
 #   browserslist            ^4.28.7   CVE-2026-73088 / CVE-2026-73089
@@ -27,7 +31,11 @@ overrides:
   ws: ">=8.21.0"
   esbuild: "^0.28.1"
   "@babel/core": "^7.29.6"
-  react-router: "^7.18.2"
+  react-router: "^7.18.5"
+  cross-spawn: "^7.1.1"
+  parse5: "^8.1.1"
+  "semver@6": "^6.3.2"
+  "semver@7": "^7.8.6"
   undici: "^7.30.1"
   baseline-browser-mapping: "^2.11.0"
   browserslist: "^4.28.7"
